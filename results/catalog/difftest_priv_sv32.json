@@ -1,0 +1,20 @@
+{
+  "elf": "build/tests/priv_sv32_test.elf",
+  "pass": true,
+  "cycles": 2131,
+  "retired": 374,
+  "ipc": 0.175504,
+  "dual_commit_cycs": 88,
+  "branches": 93,
+  "mispreds": 32,
+  "br_accuracy_pct": 65.5914,
+  "mpki": 85.5615,
+  "s2_overrides": 6,
+  "s3_overrides": 0,
+  "ifu_redirs": 29,
+  "ptw_busy_cycs": 152,
+  "ic_misses": 61,
+  "dc_misses": 31,
+  "shell_reached": false,
+  "diff_mismatches": 0
+}

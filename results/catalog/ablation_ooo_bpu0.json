@@ -1,0 +1,20 @@
+{
+  "elf": "build/tests/ooo_stress.elf",
+  "pass": true,
+  "cycles": 19788,
+  "retired": 19226,
+  "ipc": 0.971599,
+  "dual_commit_cycs": 7223,
+  "branches": 3280,
+  "mispreds": 538,
+  "br_accuracy_pct": 83.5976,
+  "mpki": 27.9829,
+  "s2_overrides": 0,
+  "s3_overrides": 0,
+  "ifu_redirs": 35,
+  "ptw_busy_cycs": 0,
+  "ic_misses": 40,
+  "dc_misses": 25,
+  "shell_reached": false,
+  "diff_mismatches": 0
+}

@@ -104,6 +104,7 @@ module core_m0_smoke_top (
     .alloc1_valid_i (age_alloc1_valid_i),
     .alloc1_idx_i   (age_alloc1_idx_i),
     .req_mask_i     (age_req_mask_i),
+    .barrier_mask_i (8'b0),
     .grant_valid_o  (age_grant_valid_o),
     .grant_oh_o     (age_grant_oh_o),
     .grant_idx_o    (age_grant_idx_o)

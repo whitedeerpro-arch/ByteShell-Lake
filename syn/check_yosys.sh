@@ -14,37 +14,73 @@ RTL_FILES=("$@")
 mkdir -p "${OUT_DIR}"
 YS_FILE="${OUT_DIR}/${TOP}_${MODE}.ys"
 LOG_FILE="${OUT_DIR}/${TOP}_${MODE}.log"
+SV2V_OUT="${OUT_DIR}/${TOP}_${MODE}_sv2v.v"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SV2V_BIN="${SV2V_BIN:-${SCRIPT_DIR}/../.tools/sv2v/sv2v}"
+USE_SV2V=0
+if [[ -x "${SV2V_BIN}" ]]; then
+  USE_SV2V=1
+elif command -v sv2v >/dev/null 2>&1; then
+  SV2V_BIN="$(command -v sv2v)"
+  USE_SV2V=1
+fi
 
 if [[ "${MODE}" == "lut4" ]]; then
-  {
-    echo "# Auto-generated Yosys LUT4 synthesis script for ${TOP}"
-    for f in "${RTL_FILES[@]}"; do
-      echo "read_verilog -sv -DSYNTHESIS -I${INC_DIR} ${f}"
-    done
-    echo "hierarchy -check -top ${TOP}"
-    echo "synth_ice40 -top ${TOP}"
-    echo "stat"
-  } > "${YS_FILE}"
+  if [[ "${USE_SV2V}" == "1" ]]; then
+    "${SV2V_BIN}" -DSYNTHESIS -I"${INC_DIR}" "${RTL_FILES[@]}" -w "${SV2V_OUT}"
+    cat > "${YS_FILE}" <<EOF
+read_verilog ${SV2V_OUT}
+hierarchy -check -top ${TOP}
+synth_ice40 -top ${TOP}
+stat
+EOF
+  else
+    {
+      for f in "${RTL_FILES[@]}"; do
+        echo "read_verilog -sv -DSYNTHESIS -I${INC_DIR} ${f}"
+      done
+      echo "hierarchy -check -top ${TOP}"
+      echo "synth_ice40 -top ${TOP}"
+      echo "stat"
+    } > "${YS_FILE}"
+  fi
 elif [[ "${MODE}" == "sky130" ]]; then
   SC_LIB="${PDK_DIR}/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
   SRAM2K_LIB="${PDK_DIR}/libs.ref/sky130_sram_macros/lib/sky130_sram_2kbyte_1rw1r_32x512_8_TT_1p8V_25C.lib"
   SRAM1K_LIB="${PDK_DIR}/libs.ref/sky130_sram_macros/lib/sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib"
-  {
-    echo "# Auto-generated Yosys SKY130A synthesis gate for ${TOP}"
-    echo "read_liberty -lib ${SC_LIB}"
-    echo "read_liberty -lib ${SRAM2K_LIB}"
-    echo "read_liberty -lib ${SRAM1K_LIB}"
-    for f in "${RTL_FILES[@]}"; do
-      echo "read_verilog -sv -DSYNTHESIS -DTARGET_SKY130 -I${INC_DIR} ${f}"
-    done
-    echo "hierarchy -check -top ${TOP}"
-    echo "proc; opt; fsm; opt; memory -nomap; opt; memory_map; opt"
-    echo "techmap; opt"
-    echo "dfflibmap -liberty ${SC_LIB}"
-    echo "abc -liberty ${SC_LIB}"
-    echo "clean -purge"
-    echo "stat -liberty ${SC_LIB}"
-  } > "${YS_FILE}"
+  if [[ "${USE_SV2V}" == "1" ]]; then
+    "${SV2V_BIN}" -DSYNTHESIS -DTARGET_SKY130 -I"${INC_DIR}" "${RTL_FILES[@]}" -w "${SV2V_OUT}"
+    cat > "${YS_FILE}" <<EOF
+read_liberty -lib ${SC_LIB}
+read_liberty -lib ${SRAM2K_LIB}
+read_liberty -lib ${SRAM1K_LIB}
+read_verilog ${SV2V_OUT}
+hierarchy -check -top ${TOP}
+proc; opt; fsm; opt; memory -nomap; opt; memory_map; opt
+techmap; opt
+dfflibmap -liberty ${SC_LIB}
+abc -liberty ${SC_LIB}
+clean -purge
+stat -liberty ${SC_LIB}
+EOF
+  else
+    {
+      echo "read_liberty -lib ${SC_LIB}"
+      echo "read_liberty -lib ${SRAM2K_LIB}"
+      echo "read_liberty -lib ${SRAM1K_LIB}"
+      for f in "${RTL_FILES[@]}"; do
+        echo "read_verilog -sv -DSYNTHESIS -DTARGET_SKY130 -I${INC_DIR} ${f}"
+      done
+      echo "hierarchy -check -top ${TOP}"
+      echo "proc; opt; fsm; opt; memory -nomap; opt; memory_map; opt"
+      echo "techmap; opt"
+      echo "dfflibmap -liberty ${SC_LIB}"
+      echo "abc -liberty ${SC_LIB}"
+      echo "clean -purge"
+      echo "stat -liberty ${SC_LIB}"
+    } > "${YS_FILE}"
+  fi
 else
   echo "Unknown mode: ${MODE}" >&2
   exit 2

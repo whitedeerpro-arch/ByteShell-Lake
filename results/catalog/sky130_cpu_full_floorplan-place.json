@@ -1,0 +1,120 @@
+{
+  "target": "cpu_full",
+  "top_module": "core_cpu_asic_top",
+  "mode": "floorplan-place",
+  "target_period_ns": 10.0,
+  "pdk": "sky130A (sky130_fd_sc_hd + sky130_sram_macros)",
+  "synthesis": {
+    "synth_cells": 257870,
+    "synth_stdcell_area_um2": 2080648.01,
+    "sram_2kb_macros": 4,
+    "sram_1kb_macros": 4,
+    "sram_macro_area_um2": 1901004.1,
+    "dfxtp_ff_count": 29885,
+    "dfrtp_ff_count": 7361
+  },
+  "sta_post_synth_3corner": {
+    "tt_025C_1v80": {
+      "setup_wns_ns": -6.6437,
+      "setup_tns_ns": -103017.3837,
+      "hold_wns_ns": 0.175,
+      "hold_tns_ns": 0.0,
+      "fmax_mhz": 60.1,
+      "sram_derate": 1.0
+    },
+    "ss_100C_1v60": {
+      "setup_wns_ns": -21.8738,
+      "setup_tns_ns": -481077.076,
+      "hold_wns_ns": 0.3229,
+      "hold_tns_ns": 0.0,
+      "fmax_mhz": 31.4,
+      "sram_derate": 1.85
+    },
+    "ff_n40C_1v95": {
+      "setup_wns_ns": -0.4866,
+      "setup_tns_ns": -340.8485,
+      "hold_wns_ns": 0.1245,
+      "hold_tns_ns": 0.0,
+      "fmax_mhz": 95.4,
+      "sram_derate": 0.65
+    }
+  },
+  "pnr": {
+    "die_w_um": 3200.0,
+    "die_h_um": 2400.0,
+    "die_area_mm2": 7.68,
+    "design_area_um2": 4070895.0,
+    "utilization_pct": 55.0,
+    "post_grt_ss_wns_ns": -57.6847,
+    "post_grt_ss_fmax_mhz": 14.8,
+    "post_grt_ff_hold_wns_ns": 0.1813,
+    "openroad_drt_drvs": null,
+    "macros_placed": [
+      {
+        "name": "_515948_",
+        "master": "sky130_sram_1kbyte_1rw1r_32x256_8",
+        "x": 45.3,
+        "y": 47.1,
+        "w": 479.8,
+        "h": 397.5
+      },
+      {
+        "name": "_515949_",
+        "master": "sky130_sram_1kbyte_1rw1r_32x256_8",
+        "x": 2675.1,
+        "y": 47.1,
+        "w": 479.8,
+        "h": 397.5
+      },
+      {
+        "name": "_515950_",
+        "master": "sky130_sram_1kbyte_1rw1r_32x256_8",
+        "x": 45.3,
+        "y": 484.3,
+        "w": 479.8,
+        "h": 397.5
+      },
+      {
+        "name": "_515951_",
+        "master": "sky130_sram_1kbyte_1rw1r_32x256_8",
+        "x": 2675.1,
+        "y": 484.3,
+        "w": 479.8,
+        "h": 397.5
+      },
+      {
+        "name": "_515952_",
+        "master": "sky130_sram_2kbyte_1rw1r_32x512_8",
+        "x": 45.3,
+        "y": 921.5,
+        "w": 683.1,
+        "h": 416.5
+      },
+      {
+        "name": "_515953_",
+        "master": "sky130_sram_2kbyte_1rw1r_32x512_8",
+        "x": 2471.8,
+        "y": 921.5,
+        "w": 683.1,
+        "h": 416.5
+      },
+      {
+        "name": "_515954_",
+        "master": "sky130_sram_2kbyte_1rw1r_32x512_8",
+        "x": 45.3,
+        "y": 1378.5,
+        "w": 683.1,
+        "h": 416.5
+      },
+      {
+        "name": "_515955_",
+        "master": "sky130_sram_2kbyte_1rw1r_32x512_8",
+        "x": 2471.8,
+        "y": 1378.5,
+        "w": 683.1,
+        "h": 416.5
+      }
+    ]
+  },
+  "layout_png": "results/plots/sky130_cpu_full_layout.png"
+}

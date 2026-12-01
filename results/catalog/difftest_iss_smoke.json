@@ -1,0 +1,20 @@
+{
+  "elf": "build/tests/iss_smoke.elf",
+  "pass": true,
+  "cycles": 525,
+  "retired": 124,
+  "ipc": 0.23619,
+  "dual_commit_cycs": 23,
+  "branches": 18,
+  "mispreds": 5,
+  "br_accuracy_pct": 72.2222,
+  "mpki": 40.3226,
+  "s2_overrides": 0,
+  "s3_overrides": 0,
+  "ifu_redirs": 5,
+  "ptw_busy_cycs": 16,
+  "ic_misses": 21,
+  "dc_misses": 3,
+  "shell_reached": false,
+  "diff_mismatches": 0
+}

@@ -55,6 +55,31 @@ install_riscv_gcc() {
   "${XPACK_DEST}/bin/riscv-none-elf-gcc" --version | head -n 2
 }
 
+install_sv2v() {
+  if [[ -x "${TOOLS_DIR}/sv2v/sv2v" ]] || command -v sv2v >/dev/null 2>&1; then
+    echo "[setup] sv2v already available."
+    return 0
+  fi
+  echo "[setup] Installing sv2v v0.0.11 (Ubuntu 20.04 GLIBC compatible)..."
+  local zip_path="${TOOLS_DIR}/downloads/sv2v-Linux.zip"
+  curl -fL --retry 3 -o "${zip_path}" \
+    "https://github.com/zachjs/sv2v/releases/download/v0.0.11/sv2v-Linux.zip"
+  mkdir -p "${TOOLS_DIR}/sv2v"
+  python3 - "${zip_path}" "${TOOLS_DIR}/sv2v/sv2v" <<'PY'
+import sys, zipfile, os
+with zipfile.ZipFile(sys.argv[1]) as z:
+    for m in z.namelist():
+        if m.endswith("/sv2v") or m == "sv2v":
+            with open(sys.argv[2], "wb") as f:
+                f.write(z.read(m))
+            os.chmod(sys.argv[2], 0o755)
+            break
+PY
+  rm -f "${zip_path}"
+  "${TOOLS_DIR}/sv2v/sv2v" --version
+}
+
+install_sv2v
 install_dtc
 install_riscv_gcc
 echo "[setup] Done. Run 'make doctor' to inspect full environment."

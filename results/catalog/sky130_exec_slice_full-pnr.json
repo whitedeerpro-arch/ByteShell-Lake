@@ -1,0 +1,25 @@
+{
+  "target": "exec_slice",
+  "top_module": "core_mdu",
+  "mode": "full-pnr",
+  "target_period_ns": 7.5,
+  "pdk": "sky130A (sky130_fd_sc_hd)",
+  "pnr": {
+    "die_w_um": 458.255,
+    "die_h_um": 458.255,
+    "die_area_mm2": 0.21,
+    "design_area_um2": 75650.0,
+    "utilization_pct": 42.0,
+    "post_grt_ss_wns_ns": -13.5171,
+    "post_grt_ss_fmax_mhz": 47.6,
+    "post_grt_ff_hold_wns_ns": 0.0605,
+    "openroad_drt_drvs": 0,
+    "macros_placed": []
+  },
+  "signoff": {
+    "magic_drc_total": 0,
+    "lvs_status": "MATCH",
+    "gds_exists": true
+  },
+  "layout_png": "results/plots/sky130_exec_slice_layout.png"
+}

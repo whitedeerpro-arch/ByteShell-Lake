@@ -1,0 +1,355 @@
+// SPDX-License-Identifier: MIT
+// CoreKernel-O2 Block A: s1 16-entry Fully-Associative FTB-style uBTB
+//                        + s2 32-entry 2-Way Set-Associative FTB (BPU_PROFILE == 1)
+//
+// Synthesis compatibility: Verilator 4.028 (-Wall), Yosys 0.38 / sv2v, VCS 2018.09.
+// Large payload arrays intentionally omit async reset to map to compact SKY130 dfxtp_2 FFs.
+
+`timescale 1ns/1ps
+`include "core_defs.svh"
+
+module core_bpu_ubtb #(
+  parameter int BPU_PROFILE = 1
+) (
+  input  logic        clk_i,
+  input  logic        rst_ni,
+
+  // s1 (B0) fast 0-bubble uBTB lookup
+  input  logic        s1_fire_i,
+  input  logic [30:0] s1_pc_i,
+  output logic        s1_hit_o,
+  output logic [1:0]  s1_cfi_offset_o,
+  output logic        s1_cfi_is_rvc_o,
+  output logic [2:0]  s1_cfi_type_o,
+  output logic [30:0] s1_target_o,
+  output logic        s1_taken_o,
+
+  // s2 (B1) 32-entry 2-way FTB lookup (BPU_PROFILE == 1)
+  input  logic [30:0] s2_pc_i,
+  output logic        s2_hit_o,
+  output logic [1:0]  s2_cfi_offset_o,
+  output logic        s2_cfi_is_rvc_o,
+  output logic [2:0]  s2_cfi_type_o,
+  output logic [30:0] s2_target_o,
+  output logic        s2_taken_o,
+
+  // Commit-time training
+  input  bpu_train_t  train_i
+);
+
+  localparam int UBTB_N = 16;
+  localparam int FTB_SETS = 16;
+
+  // ==========================================================================
+  // 1. s1 16-Entry Fully-Associative uBTB (Clock-LRU replacement)
+  // ==========================================================================
+  logic [UBTB_N-1:0]       ubtb_valid_q;
+  logic [UBTB_N-1:0]       ubtb_used_q;
+  logic [3:0]              ubtb_hand_q;
+
+  // Payload arrays (no async reset -> compact dfxtp_2; full 31-bit PC[31:1] tag = zero aliasing!)
+  logic [30:0]             ubtb_tag_q  [0:UBTB_N-1];
+  logic [1:0]              ubtb_off_q  [0:UBTB_N-1];
+  logic [UBTB_N-1:0]       ubtb_rvc_q;
+  logic [2:0]              ubtb_type_q [0:UBTB_N-1];
+  logic [30:0]             ubtb_tgt_q  [0:UBTB_N-1];
+  logic [1:0]              ubtb_ctr_q  [0:UBTB_N-1];
+
+  logic [UBTB_N-1:0]       s1_match_vec;
+  logic [3:0]              s1_hit_idx;
+
+  always_comb begin
+    s1_match_vec    = '0;
+    s1_hit_o        = 1'b0;
+    s1_hit_idx      = 4'd0;
+    s1_cfi_offset_o = 2'd0;
+    s1_cfi_is_rvc_o = 1'b0;
+    s1_cfi_type_o   = CFI_NONE;
+    s1_target_o     = 31'd0;
+    s1_taken_o      = 1'b0;
+
+    for (int i = 0; i < UBTB_N; i = i + 1) begin
+      if (ubtb_valid_q[i] && (ubtb_tag_q[i] == s1_pc_i)) begin
+        s1_match_vec[i] = 1'b1;
+      end
+    end
+
+    for (int i = 0; i < UBTB_N; i = i + 1) begin
+      if (s1_match_vec[i] && !s1_hit_o) begin
+        s1_hit_o        = 1'b1;
+        s1_hit_idx      = i[3:0];
+        s1_cfi_offset_o = ubtb_off_q[i];
+        s1_cfi_is_rvc_o = ubtb_rvc_q[i];
+        s1_cfi_type_o   = ubtb_type_q[i];
+        s1_target_o     = ubtb_tgt_q[i];
+        s1_taken_o      = (ubtb_type_q[i] == CFI_BR) ? ubtb_ctr_q[i][1] : 1'b1;
+      end
+    end
+  end
+
+  // Commit training lookup & Clock-LRU victim selection for uBTB
+  logic                    tr_en;
+  logic                    tr_ubtb_hit;
+  logic [3:0]              tr_ubtb_hit_idx;
+  logic                    tr_ubtb_has_inv;
+  logic [3:0]              tr_ubtb_inv_idx;
+  logic                    tr_ubtb_has_unused;
+  logic [3:0]              tr_ubtb_unused_idx;
+  logic [3:0]              tr_ubtb_vic_idx;
+  logic                    tr_ubtb_clear_used;
+  logic [1:0]              tr_ubtb_ctr_next;
+
+  logic tr_poison;
+  assign tr_en     = train_i.valid && train_i.cfi_valid && (train_i.cfi_type != CFI_NONE);
+  assign tr_poison = train_i.valid && (!train_i.cfi_valid || (train_i.cfi_type == CFI_NONE));
+
+  always_comb begin
+    tr_ubtb_hit        = 1'b0;
+    tr_ubtb_hit_idx    = 4'd0;
+    tr_ubtb_has_inv    = 1'b0;
+    tr_ubtb_inv_idx    = 4'd0;
+    tr_ubtb_has_unused = 1'b0;
+    tr_ubtb_unused_idx = ubtb_hand_q;
+
+    for (int i = 0; i < UBTB_N; i = i + 1) begin
+      if (ubtb_valid_q[i] && (ubtb_tag_q[i] == train_i.start_pc) && !tr_ubtb_hit) begin
+        tr_ubtb_hit     = 1'b1;
+        tr_ubtb_hit_idx = i[3:0];
+      end
+      if (!ubtb_valid_q[i] && !tr_ubtb_has_inv) begin
+        tr_ubtb_has_inv = 1'b1;
+        tr_ubtb_inv_idx = i[3:0];
+      end
+    end
+
+    for (int step = 0; step < UBTB_N; step = step + 1) begin
+      logic [3:0] cand;
+      cand = ubtb_hand_q + step[3:0];
+      if (!ubtb_used_q[cand] && !tr_ubtb_has_unused) begin
+        tr_ubtb_has_unused = 1'b1;
+        tr_ubtb_unused_idx = cand;
+      end
+    end
+
+    if (tr_ubtb_has_inv) begin
+      tr_ubtb_vic_idx    = tr_ubtb_inv_idx;
+      tr_ubtb_clear_used = 1'b0;
+    end else if (tr_ubtb_has_unused) begin
+      tr_ubtb_vic_idx    = tr_ubtb_unused_idx;
+      tr_ubtb_clear_used = 1'b0;
+    end else begin
+      tr_ubtb_vic_idx    = ubtb_hand_q;
+      tr_ubtb_clear_used = 1'b1;
+    end
+
+    // Saturating 2-bit counter update on hit
+    if (train_i.actual_taken) begin
+      tr_ubtb_ctr_next = (ubtb_ctr_q[tr_ubtb_hit_idx] == 2'd3) ? 2'd3 :
+                         (ubtb_ctr_q[tr_ubtb_hit_idx] + 2'd1);
+    end else begin
+      tr_ubtb_ctr_next = (ubtb_ctr_q[tr_ubtb_hit_idx] == 2'd0) ? 2'd0 :
+                         (ubtb_ctr_q[tr_ubtb_hit_idx] - 2'd1);
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      ubtb_valid_q <= '0;
+      ubtb_used_q  <= '0;
+      ubtb_hand_q  <= 4'd0;
+    end else begin
+      if (s1_fire_i && s1_hit_o) begin
+        ubtb_used_q[s1_hit_idx] <= 1'b1;
+      end
+      if (tr_poison && tr_ubtb_hit) begin
+        ubtb_valid_q[tr_ubtb_hit_idx] <= 1'b0;
+      end else if (tr_en) begin
+        if (tr_ubtb_hit) begin
+          ubtb_used_q[tr_ubtb_hit_idx] <= 1'b1;
+        end else if (train_i.actual_taken) begin
+          ubtb_valid_q[tr_ubtb_vic_idx] <= 1'b1;
+          if (tr_ubtb_clear_used) begin
+            ubtb_used_q <= '0;
+          end
+          ubtb_used_q[tr_ubtb_vic_idx] <= 1'b1;
+          if (!tr_ubtb_has_inv) begin
+            ubtb_hand_q <= tr_ubtb_vic_idx + 4'd1;
+          end
+        end
+      end
+    end
+  end
+
+  always_ff @(posedge clk_i) begin
+    if (tr_en) begin
+      if (tr_ubtb_hit) begin
+        ubtb_off_q[tr_ubtb_hit_idx]  <= train_i.cfi_offset;
+        ubtb_rvc_q[tr_ubtb_hit_idx]  <= train_i.cfi_is_rvc;
+        ubtb_type_q[tr_ubtb_hit_idx] <= train_i.cfi_type;
+        ubtb_ctr_q[tr_ubtb_hit_idx]  <= tr_ubtb_ctr_next;
+        if (train_i.actual_taken) begin
+          ubtb_tgt_q[tr_ubtb_hit_idx] <= train_i.actual_target;
+        end
+      end else if (train_i.actual_taken) begin
+        ubtb_tag_q[tr_ubtb_vic_idx]  <= train_i.start_pc;
+        ubtb_off_q[tr_ubtb_vic_idx]  <= train_i.cfi_offset;
+        ubtb_rvc_q[tr_ubtb_vic_idx]  <= train_i.cfi_is_rvc;
+        ubtb_type_q[tr_ubtb_vic_idx] <= train_i.cfi_type;
+        ubtb_tgt_q[tr_ubtb_vic_idx]  <= train_i.actual_target;
+        ubtb_ctr_q[tr_ubtb_vic_idx]  <= 2'd2;
+      end
+    end
+  end
+
+  // ==========================================================================
+  // 2. s2 32-Entry 2-Way Set-Associative FTB (BPU_PROFILE == 1 only)
+  //    Bijective XOR-folded set index: pc[3:0] ^ pc[7:4], full 31-bit tag (zero aliasing!)
+  // ==========================================================================
+  generate
+    if (BPU_PROFILE != 0) begin : gen_ftb
+      logic [FTB_SETS-1:0] ftb_valid0_q;
+      logic [FTB_SETS-1:0] ftb_valid1_q;
+      logic [FTB_SETS-1:0] ftb_lru_q;
+
+      // Payload arrays (no async reset -> compact dfxtp_2)
+      logic [30:0] ftb_tag0_q  [0:FTB_SETS-1];
+      logic [30:0] ftb_tag1_q  [0:FTB_SETS-1];
+      logic [1:0]  ftb_off0_q  [0:FTB_SETS-1];
+      logic [1:0]  ftb_off1_q  [0:FTB_SETS-1];
+      logic [FTB_SETS-1:0] ftb_rvc0_q;
+      logic [FTB_SETS-1:0] ftb_rvc1_q;
+      logic [2:0]  ftb_type0_q [0:FTB_SETS-1];
+      logic [2:0]  ftb_type1_q [0:FTB_SETS-1];
+      logic [30:0] ftb_tgt0_q  [0:FTB_SETS-1];
+      logic [30:0] ftb_tgt1_q  [0:FTB_SETS-1];
+      logic [1:0]  ftb_ctr0_q  [0:FTB_SETS-1];
+      logic [1:0]  ftb_ctr1_q  [0:FTB_SETS-1];
+
+      logic [3:0]  s2_set;
+      logic [30:0] s2_tag;
+      logic        s2_hit0;
+      logic        s2_hit1;
+
+      assign s2_set  = s2_pc_i[3:0] ^ s2_pc_i[7:4];
+      assign s2_tag  = s2_pc_i;
+      assign s2_hit0 = ftb_valid0_q[s2_set] && (ftb_tag0_q[s2_set] == s2_tag);
+      assign s2_hit1 = ftb_valid1_q[s2_set] && (ftb_tag1_q[s2_set] == s2_tag);
+
+      always_comb begin
+        s2_hit_o        = s2_hit0 || s2_hit1;
+        if (s2_hit0) begin
+          s2_cfi_offset_o = ftb_off0_q[s2_set];
+          s2_cfi_is_rvc_o = ftb_rvc0_q[s2_set];
+          s2_cfi_type_o   = ftb_type0_q[s2_set];
+          s2_target_o     = ftb_tgt0_q[s2_set];
+          s2_taken_o      = (ftb_type0_q[s2_set] == CFI_BR) ? ftb_ctr0_q[s2_set][1] : 1'b1;
+        end else if (s2_hit1) begin
+          s2_cfi_offset_o = ftb_off1_q[s2_set];
+          s2_cfi_is_rvc_o = ftb_rvc1_q[s2_set];
+          s2_cfi_type_o   = ftb_type1_q[s2_set];
+          s2_target_o     = ftb_tgt1_q[s2_set];
+          s2_taken_o      = (ftb_type1_q[s2_set] == CFI_BR) ? ftb_ctr1_q[s2_set][1] : 1'b1;
+        end else begin
+          s2_cfi_offset_o = 2'd0;
+          s2_cfi_is_rvc_o = 1'b0;
+          s2_cfi_type_o   = CFI_NONE;
+          s2_target_o     = 31'd0;
+          s2_taken_o      = 1'b0;
+        end
+      end
+
+      // Commit training for FTB
+      logic [3:0]  tr_set;
+      logic [30:0] tr_tag;
+      logic        tr_hit0;
+      logic        tr_hit1;
+      logic        tr_alloc_w;
+      logic [1:0]  tr_ctr0_next;
+      logic [1:0]  tr_ctr1_next;
+
+      assign tr_set     = train_i.start_pc[3:0] ^ train_i.start_pc[7:4];
+      assign tr_tag     = train_i.start_pc;
+      assign tr_hit0    = ftb_valid0_q[tr_set] && (ftb_tag0_q[tr_set] == tr_tag);
+      assign tr_hit1    = ftb_valid1_q[tr_set] && (ftb_tag1_q[tr_set] == tr_tag);
+      assign tr_alloc_w = !ftb_valid0_q[tr_set] ? 1'b0 :
+                          (!ftb_valid1_q[tr_set] ? 1'b1 : ftb_lru_q[tr_set]);
+
+      always_comb begin
+        if (train_i.actual_taken) begin
+          tr_ctr0_next = (ftb_ctr0_q[tr_set] == 2'd3) ? 2'd3 : (ftb_ctr0_q[tr_set] + 2'd1);
+          tr_ctr1_next = (ftb_ctr1_q[tr_set] == 2'd3) ? 2'd3 : (ftb_ctr1_q[tr_set] + 2'd1);
+        end else begin
+          tr_ctr0_next = (ftb_ctr0_q[tr_set] == 2'd0) ? 2'd0 : (ftb_ctr0_q[tr_set] - 2'd1);
+          tr_ctr1_next = (ftb_ctr1_q[tr_set] == 2'd0) ? 2'd0 : (ftb_ctr1_q[tr_set] - 2'd1);
+        end
+      end
+
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          ftb_valid0_q <= '0;
+          ftb_valid1_q <= '0;
+          ftb_lru_q    <= '0;
+        end else if (tr_poison) begin
+          if (tr_hit0) ftb_valid0_q[tr_set] <= 1'b0;
+          if (tr_hit1) ftb_valid1_q[tr_set] <= 1'b0;
+        end else if (tr_en) begin
+          if (tr_hit0) begin
+            ftb_lru_q[tr_set] <= 1'b1;
+          end else if (tr_hit1) begin
+            ftb_lru_q[tr_set] <= 1'b0;
+          end else if (train_i.actual_taken) begin
+            if (!tr_alloc_w) ftb_valid0_q[tr_set] <= 1'b1;
+            else             ftb_valid1_q[tr_set] <= 1'b1;
+            ftb_lru_q[tr_set] <= ~tr_alloc_w;
+          end
+        end
+      end
+
+      always_ff @(posedge clk_i) begin
+        if (tr_en) begin
+          if (tr_hit0) begin
+            ftb_off0_q[tr_set]  <= train_i.cfi_offset;
+            ftb_rvc0_q[tr_set]  <= train_i.cfi_is_rvc;
+            ftb_type0_q[tr_set] <= train_i.cfi_type;
+            ftb_ctr0_q[tr_set]  <= tr_ctr0_next;
+            if (train_i.actual_taken) ftb_tgt0_q[tr_set] <= train_i.actual_target;
+          end else if (tr_hit1) begin
+            ftb_off1_q[tr_set]  <= train_i.cfi_offset;
+            ftb_rvc1_q[tr_set]  <= train_i.cfi_is_rvc;
+            ftb_type1_q[tr_set] <= train_i.cfi_type;
+            ftb_ctr1_q[tr_set]  <= tr_ctr1_next;
+            if (train_i.actual_taken) ftb_tgt1_q[tr_set] <= train_i.actual_target;
+          end else if (train_i.actual_taken) begin
+            if (!tr_alloc_w) begin
+              ftb_tag0_q[tr_set]  <= tr_tag;
+              ftb_off0_q[tr_set]  <= train_i.cfi_offset;
+              ftb_rvc0_q[tr_set]  <= train_i.cfi_is_rvc;
+              ftb_type0_q[tr_set] <= train_i.cfi_type;
+              ftb_tgt0_q[tr_set]  <= train_i.actual_target;
+              ftb_ctr0_q[tr_set]  <= 2'd2;
+            end else begin
+              ftb_tag1_q[tr_set]  <= tr_tag;
+              ftb_off1_q[tr_set]  <= train_i.cfi_offset;
+              ftb_rvc1_q[tr_set]  <= train_i.cfi_is_rvc;
+              ftb_type1_q[tr_set] <= train_i.cfi_type;
+              ftb_tgt1_q[tr_set]  <= train_i.actual_target;
+              ftb_ctr1_q[tr_set]  <= 2'd2;
+            end
+          end
+        end
+      end
+    end else begin : gen_no_ftb
+      assign s2_hit_o        = 1'b0;
+      assign s2_cfi_offset_o = 2'd0;
+      assign s2_cfi_is_rvc_o = 1'b0;
+      assign s2_cfi_type_o   = CFI_NONE;
+      assign s2_target_o     = 31'd0;
+      assign s2_taken_o      = 1'b0;
+    end
+  endgenerate
+
+  logic unused_ok;
+  assign unused_ok = &{1'b0, s1_pc_i[30:14], s2_pc_i[30:18], s2_pc_i[17:0],
+                       train_i.start_pc[30:18], train_i.mispredicted, train_i.meta};
+
+endmodule

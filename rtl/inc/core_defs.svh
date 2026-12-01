@@ -68,7 +68,7 @@ localparam int CORE_GHR_W         = 80;
 localparam int CORE_PHR_W         = 16;
 localparam int CORE_RAS_DEPTH     = 8;
 localparam int CORE_RAS_W         = 3;
-localparam int CORE_BPU_META_W    = 32;  // Compact packed BPU train/recover metadata
+localparam int CORE_BPU_META_W    = 64;  // Compact packed TAGE-SC-L + ITTAGE + FTB train/recover meta
 
 // ============================================================================
 // 2. Privilege Modes, Exceptions, Interrupts & SFENCE Scopes
@@ -342,9 +342,13 @@ typedef struct packed {
   logic                        mispred;      // 1 = squash younger uops & restore checkpoint
   logic [CORE_BR_ID_W-1:0]     chkpt_id;
   logic [CORE_BR_MASK_W-1:0]   chkpt_mask;   // One-hot (1 << chkpt_id)
+  logic [CORE_ROB_W-1:0]       rob_idx;
   logic [CORE_FTQ_W-1:0]       ftq_idx;
+  logic [1:0]                  ftq_offset;
+  logic                        is_rvc;
+  logic [2:0]                  cfi_type;     // cfi_type_e
   logic                        actual_taken;
-  logic [31:0]                 target_pc;
+  logic [31:0]                 target_pc;    // Corrected next PC (taken target or fall-through)
 } br_redir_t;
 
 // Global ROB-head Commit Flush / Trap / Fence Broadcast

@@ -1,0 +1,42 @@
+{
+  "target": "exec_slice",
+  "top_module": "core_mdu",
+  "mode": "synth-sta",
+  "target_period_ns": 8.0,
+  "pdk": "sky130A (sky130_fd_sc_hd + sky130_sram_macros)",
+  "synthesis": {
+    "synth_cells": 7031,
+    "synth_stdcell_area_um2": 50499.68,
+    "sram_2kb_macros": 0,
+    "sram_1kb_macros": 0,
+    "sram_macro_area_um2": 0.0,
+    "dfxtp_ff_count": 383,
+    "dfrtp_ff_count": 6
+  },
+  "sta_post_synth_3corner": {
+    "tt_025C_1v80": {
+      "setup_wns_ns": -1.0342,
+      "setup_tns_ns": -33.615,
+      "hold_wns_ns": 0.169,
+      "hold_tns_ns": 0.0,
+      "fmax_mhz": 110.7,
+      "sram_derate": 1.0
+    },
+    "ss_100C_1v60": {
+      "setup_wns_ns": -8.7433,
+      "setup_tns_ns": -1499.9247,
+      "hold_wns_ns": 0.2979,
+      "hold_tns_ns": 0.0,
+      "fmax_mhz": 59.7,
+      "sram_derate": 1.85
+    },
+    "ff_n40C_1v95": {
+      "setup_wns_ns": 1.9202,
+      "setup_tns_ns": 0.0,
+      "hold_wns_ns": 0.1325,
+      "hold_tns_ns": 0.0,
+      "fmax_mhz": 164.5,
+      "sram_derate": 0.65
+    }
+  }
+}

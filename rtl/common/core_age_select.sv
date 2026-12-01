@@ -21,8 +21,9 @@ module core_age_select #(
   input  logic             alloc1_valid_i,
   input  logic [IDX_W-1:0] alloc1_idx_i,
 
-  // Ready-and-valid request vector
+  // Ready-and-valid request vector + optional strict-barrier mask (older barrier blocks younger)
   input  logic [N-1:0]     req_mask_i,
+  input  logic [N-1:0]     barrier_mask_i,
 
   // Oldest ready grant (one-hot + binary index)
   output logic             grant_valid_o,
@@ -76,26 +77,43 @@ module core_age_select #(
   end
 
   // Combinational oldest-first grant (~3 logic levels for N=8)
+  // Any entry strictly younger than a valid barrier_mask_i entry is masked out.
   always_comb begin
+    logic [N-1:0] eff_req;
+    eff_req       = {N{1'b0}};
     grant_oh_o    = {N{1'b0}};
-    grant_valid_o = |req_mask_i;
     grant_idx_o   = {IDX_W{1'b0}};
+
+    for (int i = 0; i < N; i = i + 1) begin
+      logic blocked;
+      blocked = 1'b0;
+      for (int j = 0; j < N; j = j + 1) begin
+        if (j < i) begin
+          if (barrier_mask_i[j] && older_q[j][i]) blocked = 1'b1;
+        end else if (j > i) begin
+          if (barrier_mask_i[j] && !older_q[i][j]) blocked = 1'b1;
+        end
+      end
+      eff_req[i] = req_mask_i[i] && !blocked;
+    end
+
+    grant_valid_o = |eff_req;
 
     for (int i = 0; i < N; i = i + 1) begin
       logic beaten;
       beaten = 1'b0;
       for (int j = 0; j < N; j = j + 1) begin
         if (j < i) begin
-          if (req_mask_i[j] && older_q[j][i]) begin
+          if (eff_req[j] && older_q[j][i]) begin
             beaten = 1'b1;
           end
         end else if (j > i) begin
-          if (req_mask_i[j] && !older_q[i][j]) begin
+          if (eff_req[j] && !older_q[i][j]) begin
             beaten = 1'b1;
           end
         end
       end
-      grant_oh_o[i] = req_mask_i[i] && !beaten;
+      grant_oh_o[i] = eff_req[i] && !beaten;
     end
 
     for (int i = 0; i < N; i = i + 1) begin

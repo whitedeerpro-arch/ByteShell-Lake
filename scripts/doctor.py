@@ -60,6 +60,7 @@ def main() -> int:
         ("verilator", ["verilator"], ["--version"], True),
         ("g++", ["g++"], ["--version"], True),
         ("yosys (>=0.38)", ["/opt/eda_pnr/envs/pnr/bin/yosys", "yosys"], ["-V"], True),
+        ("sv2v", [str(TOOLS_DIR / "sv2v/sv2v"), "sv2v"], ["--version"], True),
         ("openroad", ["/opt/eda_pnr/envs/pnr/bin/openroad", "openroad"], ["-version"], True),
         ("opensta", ["/opt/eda_pnr/envs/pnr/bin/sta", "sta"], ["-version"], False),
         ("magic", ["magic"], ["-dnull", "-noconsole", "--version"], False),

@@ -1,0 +1,20 @@
+{
+  "elf": "sw/linux/images/rv32ima_linux_busybox.elf",
+  "pass": false,
+  "cycles": 87223,
+  "retired": 92491,
+  "ipc": 1.0604,
+  "dual_commit_cycs": 37924,
+  "branches": 14302,
+  "mispreds": 1512,
+  "br_accuracy_pct": 89.4281,
+  "mpki": 16.3475,
+  "s2_overrides": 766,
+  "s3_overrides": 334,
+  "ifu_redirs": 952,
+  "ptw_busy_cycs": 0,
+  "ic_misses": 1506,
+  "dc_misses": 200,
+  "shell_reached": false,
+  "diff_mismatches": 1
+}
