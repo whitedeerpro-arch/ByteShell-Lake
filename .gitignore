@@ -1,0 +1,36 @@
+# Build outputs & generated simulation / synthesis / PnR artifacts
+build/
+obj_dir/
+csrc/
+simv*
+*.daidir/
+verdiLog/
+novas*
+ucli.key
+*.vcd
+*.vpd
+*.fsdb
+*.log
+*.jou
+*.pb
+*.key
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local machine overrides & downloaded toolchains / large Linux images
+config/local.mk
+.tools/
+sw/linux/build/
+sw/linux/images/*.bin
+sw/linux/images/*.elf
+sw/linux/images/*.cpio*
+
+# Heavy physical outputs (keep small summaries/JSON/PNG selectively)
+pnr/work/
+pnr/results/*.gds
+pnr/results/*.def
+pnr/results/*.odb
+pnr/results/*.spef
+pnr/results/*.mag
+pnr/results/*.spice
