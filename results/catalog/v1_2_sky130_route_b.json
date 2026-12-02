@@ -223,19 +223,90 @@
       "ff_wns_ns": 0.7411,
       "ff_hold_wns_ns": 0.0581
     },
+    "post_grt_04e_pure_hs_162mhz": {
+      "sc_lib": "pure sky130_fd_sc_hs (0 custom cells, 0 DRC-excluded cells)",
+      "techniques": [
+        "Post-GRT repair_timing -setup",
+        "Short-span (<=350 um, fanout <=12) non-hold serial buffer collapse",
+        "Targeted critical-path _1 -> _4 gate upsizing",
+        "O(1) self-checked local Useful Skew (sta::Pin_vertices + sta::Vertex_slack; 20 endpoints + 2nd clkbuf_8 on _44255_.._44257_)"
+      ],
+      "routed_nets": 246494,
+      "total_vias": 1627195,
+      "total_wirelength_um": 26153222,
+      "metal_usage_pct_total": 40.93,
+      "total_overflow": 2,
+      "drc_excluded_cells": 0,
+      "avg_disp_um": 0.0,
+      "delta_hpwl_pct": 0.0,
+      "tt_fmax_mhz": 161.95,
+      "tt_wns_ns": -1.1746,
+      "tt_tns_ns": -1230.73,
+      "tt_hold_wns_ns": 0.1052,
+      "signoff_160mhz_tt_wns_ns": 0.0754,
+      "signoff_160mhz_tt_tns_ns": 0.0,
+      "ss_fmax_mhz": 94.45,
+      "ss_wns_ns": -5.5881,
+      "ss_hold_wns_ns": 0.2002,
+      "ff_fmax_mhz": 241.35,
+      "ff_wns_ns": 0.8567,
+      "ff_hold_wns_ns": 0.0563,
+      "raw_32bit_wire_ceiling_gbps": 5.182
+    },
+    "post_grt_04h_hs_ck12_166mhz_cold_verified": {
+      "verification_mode": "Fresh cold-process OpenROAD read_db -> global_route -> estimate_parasitics -global_routing (zero in-session replace_cell STA cache artifacts)",
+      "sc_lib": "sky130_fd_sc_hs + surgical sky130_ck12_hs 12T custom cell ECO",
+      "stdcell_instances": 245941,
+      "ck12_custom_cells_total": 807,
+      "ck12_custom_cells_pct": 0.328,
+      "ck12_breakdown": {
+        "sky130_ck12_buf_16": 110,
+        "sky130_ck12_dfxtp_fast": 636,
+        "sky130_ck12_dfrtp_fast": 59,
+        "sky130_ck12_dfstp_fast": 2
+      },
+      "drc_excluded_cells": 0,
+      "avg_disp_um": 0.0,
+      "delta_hpwl_pct": 0.0,
+      "routed_nets": 246494,
+      "total_vias": 1627842,
+      "total_wirelength_um": 26170898,
+      "metal_usage_pct_total": 40.97,
+      "total_overflow": 5,
+      "tt_fmax_mhz": 165.56,
+      "tt_wns_ns": -1.0400,
+      "tt_tns_ns": -754.46,
+      "tt_hold_wns_ns": 0.0968,
+      "signoff_160mhz_tt_wns_ns": 0.2100,
+      "signoff_160mhz_tt_tns_ns": 0.0,
+      "signoff_166p7mhz_tt_wns_ns": -0.0400,
+      "signoff_166p7mhz_tt_tns_ns": -0.15,
+      "signoff_170mhz_tt_tns_ns": -1.11,
+      "ss_fmax_mhz": 95.78,
+      "ss_wns_ns": -5.4410,
+      "ss_hold_wns_ns": 0.1804,
+      "ff_fmax_mhz": 244.97,
+      "ff_wns_ns": 0.9178,
+      "ff_hold_wns_ns": 0.0564,
+      "post_grt_power_160mhz_tt_act12_mw": 1062.0,
+      "raw_32bit_wire_ceiling_gbps": 5.298
+    },
     "silicon_linux5_boot_projection": {
       "linux5_busybox_cycles": 148762121,
       "linux5_busybox_retired_insns": 55926860,
       "source_catalog": "results/catalog/linux5_full_boot.json",
       "post_grt_logo_tt_156_94mhz_s": 0.948,
-      "post_grt_logo_ss_92_06mhz_s": 1.616,
-      "post_grt_logo_ff_234_80mhz_s": 0.634
+      "post_grt_04e_pure_hs_tt_161_95mhz_s": 0.919,
+      "post_grt_04h_ck12_eco_tt_165_56mhz_s": 0.899,
+      "post_grt_04h_ck12_eco_ss_95_78mhz_s": 1.553,
+      "post_grt_04h_ck12_eco_ff_244_97mhz_s": 0.607
     }
   },
   "plots": {
     "post_grt_pre_logo_layout": "results/plots/sky130_v12_hs_plan_c_post_grt.png",
     "post_grt_logo_layout": "results/plots/sky130_v12_hs_plan_c_logo_layout.png",
     "logo_closeup": "results/plots/sky130_ck_agy_logo_closeup.png",
+    "signoff_power_ir_antenna": "results/plots/sky130_v12_signoff_power_ir_antenna.png",
     "video_ooo_3d_preview_grid": "results/plots/video_ooo_3d_preview_grid.png"
   }
 }

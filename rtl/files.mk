@@ -69,8 +69,13 @@ RTL_CPU_TOP := \
 	$(RTL_BLOCK_D) \
 	rtl/top/core_cpu_top.sv
 
+RTL_DFT := \
+	rtl/dft/core_mbist_ctrl.sv \
+	rtl/dft/core_jtag_tap.sv
+
 RTL_CPU_ASIC := \
 	$(RTL_CPU_TOP) \
+	$(RTL_DFT) \
 	rtl/top/core_cpu_asic_top.sv
 
 RTL_SOC_TOP := \

@@ -147,6 +147,10 @@ module ifu_icache_wrap #(
   // External flush clears IBuffer; F2 self-redirect does NOT clear IBuffer
   assign ibuf_flush = (br_redir_valid_i && br_redir_mispred_i) || trap_flush_valid_i;
 
+  /* verilator lint_off UNUSED */
+  logic [1:0][31:0] ic_mbist_rdata_unused;
+  /* verilator lint_on UNUSED */
+
   core_icache u_icache (
     .clk_i             (clk_i),
     .rst_ni            (rst_ni),
@@ -165,7 +169,17 @@ module ifu_icache_wrap #(
     .mem_req_o         (mem_req),
     .mem_req_ready_i   (mem_req_ready_i),
     .mem_rsp_i         (mem_rsp),
-    .mem_rsp_ready_o   (mem_rsp_ready_o)
+    .mem_rsp_ready_o   (mem_rsp_ready_o),
+    .mbist_en_i        (1'b0),
+    .mbist_csb0_i      (1'b1),
+    .mbist_web0_i      (1'b1),
+    .mbist_wmask0_i    (4'b0),
+    .mbist_addr0_i     (9'b0),
+    .mbist_din0_i      (32'b0),
+    .mbist_csb1_i      (1'b1),
+    .mbist_addr1_i     (9'b0),
+    .mbist_rd_p1_i     (1'b0),
+    .mbist_rdata_o     (ic_mbist_rdata_unused)
   );
 
   core_ifu #(

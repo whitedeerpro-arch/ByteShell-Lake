@@ -38,7 +38,19 @@ module core_bpu #(
   input  logic [CORE_BPU_META_W-1:0]  br_recover_meta_i,
 
   input  trap_flush_t                 trap_flush_i,
-  input  bpu_train_t                  train_i
+  input  bpu_train_t                  train_i,
+
+  // Timing-Safe MBIST Sideband (4x 1KB OpenRAM TAGE Tables T1..T4)
+  input  logic                        mbist_en_i,
+  input  logic                        mbist_csb0_i,
+  input  logic                        mbist_web0_i,
+  input  logic [3:0]                  mbist_wmask0_i,
+  input  logic [7:0]                  mbist_addr0_i,
+  input  logic [31:0]                 mbist_din0_i,
+  input  logic                        mbist_csb1_i,
+  input  logic [7:0]                  mbist_addr1_i,
+  input  logic                        mbist_rd_p1_i,
+  output logic [3:0][31:0]            mbist_rdata_o
 );
 
   // ==========================================================================
@@ -957,7 +969,17 @@ module core_bpu #(
     .train_i             (train_i),
     .train_tage_idx_i    (tr_tage_idx),
     .train_tage_tag_i    (tr_tage_tag),
-    .arch_ghr_lo_i       (arch_ghr_q[11:0])
+    .arch_ghr_lo_i       (arch_ghr_q[11:0]),
+    .mbist_en_i          (mbist_en_i),
+    .mbist_csb0_i        (mbist_csb0_i),
+    .mbist_web0_i        (mbist_web0_i),
+    .mbist_wmask0_i      (mbist_wmask0_i),
+    .mbist_addr0_i       (mbist_addr0_i),
+    .mbist_din0_i        (mbist_din0_i),
+    .mbist_csb1_i        (mbist_csb1_i),
+    .mbist_addr1_i       (mbist_addr1_i),
+    .mbist_rd_p1_i       (mbist_rd_p1_i),
+    .mbist_rdata_o       (mbist_rdata_o)
   );
 
   core_bpu_ittage #(

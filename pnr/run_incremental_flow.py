@@ -332,6 +332,8 @@ RTL_CPU_ASIC = [
     "rtl/memblock/core_ptw.sv",
     "rtl/memblock/core_dcache.sv",
     "rtl/memblock/core_memblock.sv",
+    "rtl/dft/core_mbist_ctrl.sv",
+    "rtl/dft/core_jtag_tap.sv",
     "rtl/top/core_cpu_top.sv",
     "rtl/top/core_cpu_asic_top.sv",
 ]
@@ -2088,6 +2090,18 @@ def detect_top_ports(netlist_path: Path, top: str) -> tuple[bool, bool]:
     return has_clk, has_rst
 
 
+def detect_jtag_ports(netlist_path: Path, top: str) -> tuple[bool, bool]:
+    """Detect whether top module in gate-level Verilog has `jtag_tck_i` and `jtag_trst_ni` ports."""
+    text = netlist_path.read_text()
+    m = re.search(rf"\bmodule\s+{re.escape(top)}\s*\(([^)]*)\)\s*;", text, re.S)
+    if not m:
+        return False, False
+    port_hdr = m.group(1)
+    has_tck = bool(re.search(r"\bjtag_tck_i\b", port_hdr))
+    has_trst = bool(re.search(r"\bjtag_trst_ni\b", port_hdr))
+    return has_tck, has_trst
+
+
 def write_sdc(
     sdc_path: Path,
     period_ns: float,
@@ -2095,12 +2109,23 @@ def write_sdc(
     has_rst: bool,
     post_route: bool = False,
     sc_lib: str | ScLibProfile | None = None,
+    has_jtag_tck: bool = False,
+    has_jtag_trst: bool = False,
 ) -> None:
     prof = get_sc_profile(sc_lib)
     half = period_ns / 2.0
     if has_clk:
+        io_clk = "vclk" if post_route else "clk"
         lines = [
             f"create_clock -name clk -period {period_ns:.4g} -waveform {{0 {half:.4g}}} [get_ports clk_i]",
+        ]
+        if post_route:
+            lines += [
+                f"create_clock -name vclk -period {period_ns:.4g} -waveform {{0 {half:.4g}}}",
+                "set_clock_latency -source 0.0 [get_clocks vclk]",
+                "set_clock_latency 2.00 [get_clocks vclk]",
+            ]
+        lines += [
             "set_clock_uncertainty -setup 0.15 [get_clocks clk]",
             "set_clock_uncertainty -hold  0.05 [get_clocks clk]",
             "set_propagated_clock [get_clocks clk]" if post_route else "set_clock_transition 0.10 [get_clocks clk]",
@@ -2111,18 +2136,45 @@ def write_sdc(
             "set all_in {}",
             "foreach p [all_inputs] {",
             "  set pn [get_name $p]",
-            '  if {$pn ne "clk_i" && $pn ne "rst_ni"} { lappend all_in $p }',
+            '  if {$pn ne "clk_i" && $pn ne "rst_ni" && ![string match "jtag_*" $pn]} { lappend all_in $p }',
             "}",
             "if {[llength $all_in] > 0} {",
             f"  set_driving_cell -lib_cell {prof.drv_cell} -pin X $all_in",
-            "  set_input_delay -clock clk -max 1.20 $all_in",
-            "  set_input_delay -clock clk -min 0.10 $all_in",
+            f"  set_input_delay -clock {io_clk} -max 1.20 $all_in",
+            f"  set_input_delay -clock {io_clk} -min 0.10 $all_in",
             "}",
-            "set_output_delay -clock clk -max 1.20 [all_outputs]",
-            "set_output_delay -clock clk -min 0.00 [all_outputs]",
+            "set all_out {}",
+            "foreach p [all_outputs] {",
+            "  set pn [get_name $p]",
+            '  if {![string match "jtag_*" $pn]} { lappend all_out $p }',
+            "}",
+            "if {[llength $all_out] > 0} {",
+            f"  set_output_delay -clock {io_clk} -max 1.20 $all_out",
+            f"  set_output_delay -clock {io_clk} -min 0.00 $all_out",
+            "}",
         ]
         if has_rst:
             lines.append("set_false_path -from [get_ports rst_ni]")
+        if has_jtag_tck:
+            main_grp = "{clk vclk}" if post_route else "{clk}"
+            lines += [
+                "create_clock -name jtag_tck -period 100.0 -waveform {0 50.0} [get_ports jtag_tck_i]",
+                "set_input_transition 0.10 [get_ports jtag_tck_i]",
+                f"set_clock_groups -asynchronous -group [get_clocks {main_grp}] -group [get_clocks jtag_tck]",
+                "set jtag_in [get_ports -quiet {jtag_tms_i jtag_tdi_i}]",
+                "if {[llength $jtag_in] > 0} {",
+                f"  set_driving_cell -lib_cell {prof.drv_cell} -pin X $jtag_in",
+                "  set_input_delay -clock jtag_tck -max 5.0 $jtag_in",
+                "  set_input_delay -clock jtag_tck -min 0.5 $jtag_in",
+                "}",
+                "set jtag_out [get_ports -quiet {jtag_tdo_o}]",
+                "if {[llength $jtag_out] > 0} {",
+                "  set_output_delay -clock jtag_tck -max 5.0 $jtag_out",
+                "  set_output_delay -clock jtag_tck -min 0.0 $jtag_out",
+                "}",
+            ]
+        if has_jtag_trst:
+            lines.append("set_false_path -from [get_ports jtag_trst_ni]")
     else:
         # Purely combinational module (e.g. core_alu, core_bru): virtual clock + I/O budgets
         io_delay = min(0.50, period_ns * 0.10)
@@ -2165,8 +2217,12 @@ def run_synth_sta_3corner(
     """Post-synthesis 3-corner OpenSTA with TT 1.0x / SS 1.85x / FF 0.65x OpenRAM derates."""
     prof = get_sc_profile(sc_lib)
     has_clk, has_rst = detect_top_ports(synth_v, top)
+    has_jtag_tck, has_jtag_trst = detect_jtag_ports(synth_v, top)
     sdc = work / f"{top}_synth.sdc"
-    write_sdc(sdc, period_ns, has_clk=has_clk, has_rst=has_rst, post_route=False, sc_lib=prof)
+    write_sdc(
+        sdc, period_ns, has_clk=has_clk, has_rst=has_rst, post_route=False, sc_lib=prof,
+        has_jtag_tck=has_jtag_tck, has_jtag_trst=has_jtag_trst,
+    )
 
     sram2k_patched = build_patched_sram_lib(SRAM2K_LIB, work / "sram2k_patched.lib")
     sram1k_patched = build_patched_sram_lib(SRAM1K_LIB, work / "sram1k_patched.lib")
@@ -3098,10 +3154,17 @@ def run_checkpointed_pnr(
 
     work.mkdir(parents=True, exist_ok=True)
     has_clk, has_rst = detect_top_ports(synth_v, top)
+    has_jtag_tck, has_jtag_trst = detect_jtag_ports(synth_v, top)
     sdc_pre = work / f"{top}_pnr_prects.sdc"
     sdc_post = work / f"{top}_pnr_postcts.sdc"
-    write_sdc(sdc_pre, period_ns, has_clk=has_clk, has_rst=has_rst, post_route=False, sc_lib=prof)
-    write_sdc(sdc_post, period_ns, has_clk=has_clk, has_rst=has_rst, post_route=True, sc_lib=prof)
+    write_sdc(
+        sdc_pre, period_ns, has_clk=has_clk, has_rst=has_rst, post_route=False, sc_lib=prof,
+        has_jtag_tck=has_jtag_tck, has_jtag_trst=has_jtag_trst,
+    )
+    write_sdc(
+        sdc_post, period_ns, has_clk=has_clk, has_rst=has_rst, post_route=True, sc_lib=prof,
+        has_jtag_tck=has_jtag_tck, has_jtag_trst=has_jtag_trst,
+    )
 
     # Patch OpenRAM max_transition (0.04 -> 0.50 ns) into work/ copies for OpenROAD PnR/STA
     sram2k_patched = build_patched_sram_lib(SRAM2K_LIB, work / "sram2k_patched.lib")
@@ -3289,8 +3352,8 @@ if {{$use_plan_c}} {{
   place_macro_exact [lindex $tage_sorted 2] $x_t0 $y_t_top MY $dbu
   place_macro_exact [lindex $tage_sorted 3] $x_t1 $y_t_top R0 $dbu
 
-  # 4. Domain-Aware IO Pin Placement (v1.2: imem on West edge near I$/FTQ!)
-  set imem_pins {{}}; set dmem_pins {{}}; set mmio_pins {{}}; set csr_pins {{}}; set clk_pins {{}}
+  # 4. Domain-Aware IO Pin Placement (v1.2: imem on West edge near I$/FTQ; jtag/dft on NE top!)
+  set imem_pins {{}}; set dmem_pins {{}}; set mmio_pins {{}}; set csr_pins {{}}; set clk_pins {{}}; set dft_pins {{}}
   foreach bt [$blk getBTerms] {{
     set bn [$bt getName]
     if {{[string match "imem_*" $bn]}} {{
@@ -3301,6 +3364,8 @@ if {{$use_plan_c}} {{
       lappend mmio_pins $bn
     }} elseif {{[string match "irq_*" $bn] || [string match "mtime_*" $bn]}} {{
       lappend csr_pins $bn
+    }} elseif {{[string match "jtag_*" $bn] || [string match "mbist_*" $bn]}} {{
+      lappend dft_pins $bn
     }} elseif {{$bn eq "clk_i" || $bn eq "rst_ni"}} {{
       lappend clk_pins $bn
     }}
@@ -3315,12 +3380,15 @@ if {{$use_plan_c}} {{
   set csr_hi  [expr {{int($die_h - 100.0)}}]
   set clk_lo  [expr {{int($die_w * 0.50 - 150.0)}}]
   set clk_hi  [expr {{int($die_w * 0.50 + 150.0)}}]
+  set dft_lo  [expr {{int($die_w * 0.50 + 200.0)}}]
+  set dft_hi  [expr {{int($die_w - 100.0)}}]
 
   if {{[llength $imem_pins] > 0}} {{ set_io_pin_constraint -pin_names $imem_pins -region "left:40-$imem_hi" }}
   if {{[llength $dmem_pins] > 0}} {{ set_io_pin_constraint -pin_names $dmem_pins -region "bottom:$dmem_lo-$dmem_hi" }}
   if {{[llength $mmio_pins] > 0}} {{ set_io_pin_constraint -pin_names $mmio_pins -region "right:$mmio_lo-$mmio_hi" }}
   if {{[llength $csr_pins]  > 0}} {{ set_io_pin_constraint -pin_names $csr_pins  -region "right:$csr_lo-$csr_hi" }}
   if {{[llength $clk_pins]  > 0}} {{ set_io_pin_constraint -pin_names $clk_pins  -region "top:$clk_lo-$clk_hi" }}
+  if {{[llength $dft_pins]  > 0}} {{ set_io_pin_constraint -pin_names $dft_pins  -region "top:$dft_lo-$dft_hi" }}
 }} elseif {{$n_mac > 0}} {{
   set left_y [expr {{$cy0 + 25.0}}]
   set right_y [expr {{$cy0 + 25.0}}]
@@ -3568,6 +3636,7 @@ puts "CTS_FF_HOLD_WNS: [sta::worst_slack -corner ff -min]"
             if purge_dangling_outputs
             else ""
         )
+        grt_guides = work / "04_grt.guides"
         tcl = work / "04_stage_grt.tcl"
         tcl.write_text(f"""
 {_tcl_load_libs(extra_lib_tt, extra_lib_ss, extra_lib_ff, sc_lib=prof, sram2k_lib=sram2k_patched, sram1k_lib=sram1k_patched)}
@@ -3575,9 +3644,16 @@ read_db {odb_in}
 {_tcl_common_post_db(sdc_post, has_clk=has_clk, propagated_clk=True, sc_lib=prof)}
 {grt_purge_block}
 # Run global_route BEFORE filler_placement to avoid 370k+ filler bloat in FastRoute (~8.5x lower RAM)
-global_route -congestion_iterations 40 -allow_congestion
+# Save explicit -guide_file so Stage 5 DRT reuses FastRoute's clean guides directly!
+global_route -guide_file {grt_guides} -congestion_iterations 40 -allow_congestion
 estimate_parasitics -global_routing
 {_tcl_report_3corner_block("POST_GRT", period_ns)}
+set_power_activity -global -activity 0.12 -duty 0.5
+puts "=== POST_GRT_POWER_TT_ACT_0.12 ==="
+report_power -corner tt
+puts "=== POST_GRT_PDN_CHECK ==="
+catch {{ check_power_grid -net VPWR }}
+catch {{ check_power_grid -net VGND }}
 
 filler_placement {{{fillers_tcl}}}
 add_global_connection -net VPWR -inst_pattern {{.*}} -pin_pattern {{^VPWR$|^VPB$|^vccd1$}} -power
@@ -3661,13 +3737,73 @@ estimate_parasitics -placement
 puts "POST_DRT_PARASITICS: placement_wire_rc"
 """
 
+        grt_guides = work / "04_grt.guides"
+        guide_opt = f"-guide {grt_guides} " if grt_guides.is_file() else ""
+        ant_pre_rpt = work / "antenna_post_drt_pre.rpt"
+        ant_post_rpt = work / "antenna_post_drt.rpt"
+        diode_cell = f"{prof.prefix}diode_2"
+        top_drt_layer = "met4" if prof.name == "hs" else "met5"
+
         tcl = work / "05_stage_drt.tcl"
         tcl.write_text(f"""
 {_tcl_load_libs(extra_lib_tt, extra_lib_ss, extra_lib_ff, sc_lib=prof, sram2k_lib=sram2k_patched, sram1k_lib=sram1k_patched)}
 read_db {odb_in}
 {_tcl_common_post_db(sdc_post, has_clk=has_clk, propagated_clk=True, sc_lib=prof)}
 
-detailed_route -output_drc {drc_rpt} -bottom_routing_layer met1 -top_routing_layer met5 -droute_end_iter 15 -verbose 1
+detailed_route {guide_opt}-output_drc {drc_rpt} -bottom_routing_layer met1 -top_routing_layer {top_drt_layer} -droute_end_iter 20 -verbose 1
+
+# Native Post-DRT antenna verification + crash-proof OpenDB diode ECO closure (avoids OpenROAD f12e2f47 grt::repair_antennas segfault)
+set _ant_pre [check_antennas -report_file {ant_pre_rpt}]
+puts "POST_DRT_ANTENNA_PRE: $_ant_pre"
+if {{$_ant_pre > 0}} {{
+  set _db [ord::get_db]
+  set _blk [[$_db getChip] getBlock]
+  set _dm [$_db findMaster {diode_cell}]
+  if {{$_dm ne "NULL"}} {{
+    foreach _inst [$_blk getInsts] {{
+      set _mn [[$_inst getMaster] getName]
+      if {{([string match "*__fill_*" $_mn] || [string match "*__decap_*" $_mn]) && ![$_inst isFixed]}} {{
+        odb::dbInst_destroy $_inst
+      }}
+    }}
+    set _fh [open "{ant_pre_rpt}" r]
+    set _cn ""; set _ci ""; array set _seen {{}}; set _nins 0
+    while {{[gets $_fh _ln] >= 0}} {{
+      if {{[regexp {{^Net\\s*-\\s*(\\S+)}} $_ln -> _nn]}} {{ set _cn $_nn; set _ci "" }} \\
+      elseif {{[regexp {{^\\s+(\\S+)\\s+\\((\\S+)\\)\\s+(\\S+)}} $_ln -> _in _mn _pn]}} {{ set _ci $_in }} \\
+      elseif {{[string first "*" $_ln] >= 0 && [string first "PAR:" $_ln] >= 0}} {{
+        set _k "${{_cn}}|${{_ci}}"
+        if {{$_cn ne "" && $_ci ne "" && ![info exists _seen($_k)]}} {{
+          set _seen($_k) 1
+          set _net [$_blk findNet $_cn]; set _tgt [$_blk findInst $_ci]
+          if {{$_net ne "NULL" && $_tgt ne "NULL"}} {{
+            set _di [odb::dbInst_create $_blk $_dm "ANTENNA_DIODE_${{_nins}}"]
+            set _loc [$_tgt getLocation]
+            $_di setOrient [$_tgt getOrient]
+            $_di setLocation [lindex $_loc 0] [lindex $_loc 1]
+            $_di setPlacementStatus PLACED
+            [$_di findITerm DIODE] connect $_net
+            incr _nins
+          }}
+        }}
+      }}
+    }}
+    close $_fh
+    puts "POST_DRT_DIODES_INSERTED: $_nins"
+    if {{$_nins > 0}} {{
+      detailed_placement
+      check_placement -verbose
+      set _g2 "{work / '05_drt_ant.guides'}"
+      global_route -guide_file $_g2 -congestion_iterations 40 -allow_congestion
+      filler_placement {{{" ".join(prof.filler_cells)}}}
+      add_global_connection -net VPWR -inst_pattern {{.*}} -pin_pattern {{^VPWR$|^VPB$|^vccd1$}} -power
+      add_global_connection -net VGND -inst_pattern {{.*}} -pin_pattern {{^VGND$|^VNB$|^vssd1$}} -ground
+      detailed_route -guide $_g2 -output_drc {drc_rpt} -bottom_routing_layer met1 -top_routing_layer {top_drt_layer} -droute_end_iter 20 -verbose 1
+    }}
+  }}
+}}
+set _ant_post [check_antennas -report_file {ant_post_rpt}]
+puts "POST_DRT_ANTENNA_VIOLATIONS: $_ant_post"
 
 # IMPORTANT: Save pristine routed DB / DEF / Verilog / Abstract LEF BEFORE OpenRCX
 # (OpenRCX extract_parasitics mutates OpenDB wire geometry, e.g. splitting T-shapes / stripping RECT patches!)

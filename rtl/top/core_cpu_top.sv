@@ -53,8 +53,22 @@ module core_cpu_top #(
   input  mmio_rsp_t       mmio_rsp_i,
 
   // 2-Slot RVFI Commit Observation & Lightweight Performance Event Strobes
-  output rvfi_pkt_t [1:0] rvfi_o,
-  output logic [7:0]      perf_evt_o
+  output rvfi_pkt_t [1:0]  rvfi_o,
+  output logic [7:0]       perf_evt_o,
+
+  // Timing-Safe Parallel 8-SRAM MBIST Bus (0..1=I$, 2..3=D$, 4..7=TAGE)
+  input  logic             mbist_en_i,
+  input  logic             mbist_csb0_2k_i,
+  input  logic             mbist_csb0_1k_i,
+  input  logic             mbist_web0_i,
+  input  logic [3:0]       mbist_wmask0_i,
+  input  logic [8:0]       mbist_addr0_i,
+  input  logic [31:0]      mbist_din0_i,
+  input  logic             mbist_csb1_2k_i,
+  input  logic             mbist_csb1_1k_i,
+  input  logic [8:0]       mbist_addr1_i,
+  input  logic             mbist_rd_p1_i,
+  output logic [7:0][31:0] mbist_rdata_o
 );
 
   // ==========================================================================
@@ -154,6 +168,15 @@ module core_cpu_top #(
 
   assign rvfi_mem_valid = (rvfi_mem_rmask != 4'b0000) || (rvfi_mem_wmask != 4'b0000);
 
+  // MBIST post-capture readback aggregation across all 8 OpenRAM macros
+  logic [1:0][31:0] ic_mbist_rdata;
+  logic [1:0][31:0] dc_mbist_rdata;
+  logic [3:0][31:0] tage_mbist_rdata;
+
+  assign mbist_rdata_o[1:0] = ic_mbist_rdata;
+  assign mbist_rdata_o[3:2] = dc_mbist_rdata;
+  assign mbist_rdata_o[7:4] = tage_mbist_rdata;
+
   // ==========================================================================
   // 2. Ordered FENCE.I Sequencer: D$ CLEAN_ALL -> I$ Invalidate -> ROB Commit
   // ==========================================================================
@@ -215,7 +238,17 @@ module core_cpu_top #(
     .br_recover_ras_top_i  (br_recover_ras_top),
     .br_recover_meta_i     (br_recover_meta),
     .trap_flush_i          (trap_flush),
-    .train_i               (bpu_train)
+    .train_i               (bpu_train),
+    .mbist_en_i            (mbist_en_i),
+    .mbist_csb0_i          (mbist_csb0_1k_i),
+    .mbist_web0_i          (mbist_web0_i),
+    .mbist_wmask0_i        (mbist_wmask0_i),
+    .mbist_addr0_i         (mbist_addr0_i[7:0]),
+    .mbist_din0_i          (mbist_din0_i),
+    .mbist_csb1_i          (mbist_csb1_1k_i),
+    .mbist_addr1_i         (mbist_addr1_i[7:0]),
+    .mbist_rd_p1_i         (mbist_rd_p1_i),
+    .mbist_rdata_o         (tage_mbist_rdata)
   );
 
   core_ftq #(
@@ -277,7 +310,17 @@ module core_cpu_top #(
     .mem_req_o         (imem_req_o),
     .mem_req_ready_i   (imem_req_ready_i),
     .mem_rsp_i         (imem_rsp_i),
-    .mem_rsp_ready_o   (imem_rsp_ready_o)
+    .mem_rsp_ready_o   (imem_rsp_ready_o),
+    .mbist_en_i        (mbist_en_i),
+    .mbist_csb0_i      (mbist_csb0_2k_i),
+    .mbist_web0_i      (mbist_web0_i),
+    .mbist_wmask0_i    (mbist_wmask0_i),
+    .mbist_addr0_i     (mbist_addr0_i),
+    .mbist_din0_i      (mbist_din0_i),
+    .mbist_csb1_i      (mbist_csb1_2k_i),
+    .mbist_addr1_i     (mbist_addr1_i),
+    .mbist_rd_p1_i     (mbist_rd_p1_i),
+    .mbist_rdata_o     (ic_mbist_rdata)
   );
 
   core_ifu #(
@@ -439,7 +482,17 @@ module core_cpu_top #(
     .dmem_rsp_ready_o        (dmem_rsp_ready_o),
     .mmio_req_o              (mmio_req_o),
     .mmio_req_ready_i        (mmio_req_ready_i),
-    .mmio_rsp_i              (mmio_rsp_i)
+    .mmio_rsp_i              (mmio_rsp_i),
+    .mbist_en_i              (mbist_en_i),
+    .mbist_csb0_i            (mbist_csb0_2k_i),
+    .mbist_web0_i            (mbist_web0_i),
+    .mbist_wmask0_i          (mbist_wmask0_i),
+    .mbist_addr0_i           (mbist_addr0_i),
+    .mbist_din0_i            (mbist_din0_i),
+    .mbist_csb1_i            (mbist_csb1_2k_i),
+    .mbist_addr1_i           (mbist_addr1_i),
+    .mbist_rd_p1_i           (mbist_rd_p1_i),
+    .mbist_rdata_o           (dc_mbist_rdata)
   );
 
   // ==========================================================================

@@ -33,6 +33,8 @@ lib/sky130_ck_hs/work/
 lib/sky130_ck_hs/gds/
 lib/sky130_ck_agy_logo/work/
 lib/sky130_ck_agy_logo/gds/
+lib/sky130_ck12_hs/work/
+lib/sky130_ck12_hs/gds/
 *.ext
 pnr/results/*.gds
 pnr/results/*.def

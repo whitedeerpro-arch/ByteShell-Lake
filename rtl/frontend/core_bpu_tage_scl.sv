@@ -60,7 +60,19 @@ module core_bpu_tage_scl #(
   input  bpu_train_t       train_i,
   input  logic [3:0][6:0]  train_tage_idx_i,
   input  logic [3:0][9:0]  train_tage_tag_i,
-  input  logic [11:0]      arch_ghr_lo_i
+  input  logic [11:0]      arch_ghr_lo_i,
+
+  // Timing-Safe MBIST Sideband (4x 1KB OpenRAM TAGE Tables T1..T4)
+  input  logic             mbist_en_i,
+  input  logic             mbist_csb0_i,
+  input  logic             mbist_web0_i,
+  input  logic [3:0]       mbist_wmask0_i,
+  input  logic [7:0]       mbist_addr0_i,
+  input  logic [31:0]      mbist_din0_i,
+  input  logic             mbist_csb1_i,
+  input  logic [7:0]       mbist_addr1_i,
+  input  logic             mbist_rd_p1_i,
+  output logic [3:0][31:0] mbist_rdata_o
 );
 
   // ==========================================================================
@@ -286,20 +298,36 @@ module core_bpu_tage_scl #(
           sram_csb1[gt]    = !(sram_rd_en_i && !sram_p1_coll[gt]);
         end
 
+        logic [31:0]  sram_mbist_d0_q;
+        logic [31:0]  sram_mbist_d1_q;
+
         core_sram_1rw1r_wrap #(
           .ADDR_W (8)
         ) u_tage_sram (
-          .clk_i    (clk_i),
-          .csb0_i   (!p0_we[gt]),
-          .web0_i   (1'b0),
-          .wmask0_i (p0_wmask[gt]),
-          .addr0_i  ({1'b0, p0_addr[gt]}),
-          .din0_i   (p0_din[gt]),
-          .dout0_o  (sram_dout0[gt]),
-          .csb1_i   (sram_csb1[gt]),
-          .addr1_i  ({1'b0, rd_idx_t}),
-          .dout1_o  (sram_dout1[gt])
+          .clk_i           (clk_i),
+          .csb0_i          (!p0_we[gt]),
+          .web0_i          (1'b0),
+          .wmask0_i        (p0_wmask[gt]),
+          .addr0_i         ({1'b0, p0_addr[gt]}),
+          .din0_i          (p0_din[gt]),
+          .dout0_o         (sram_dout0[gt]),
+          .csb1_i          (sram_csb1[gt]),
+          .addr1_i         ({1'b0, rd_idx_t}),
+          .dout1_o         (sram_dout1[gt]),
+          .mbist_en_i      (mbist_en_i),
+          .mbist_csb0_i    (mbist_csb0_i),
+          .mbist_web0_i    (mbist_web0_i),
+          .mbist_wmask0_i  (mbist_wmask0_i),
+          .mbist_addr0_i   (mbist_addr0_i),
+          .mbist_din0_i    (mbist_din0_i),
+          .mbist_csb1_i    (mbist_csb1_i),
+          .mbist_addr1_i   (mbist_addr1_i),
+          .mbist_dout0_q_o (sram_mbist_d0_q),
+          .mbist_dout1_q_o (sram_mbist_d1_q)
         );
+
+        // Post-capture-flop MBIST readback port select (full clock-cycle timing budget!)
+        assign mbist_rdata_o[gt] = mbist_rd_p1_i ? sram_mbist_d1_q : sram_mbist_d0_q;
 
         // MANDATORY OpenRAM negedge-launch timing contract:
         // Register dout1_o directly with ZERO combinational logic and NO async reset!
@@ -880,6 +908,7 @@ module core_bpu_tage_scl #(
       assign s3_sc_used_o        = 1'b0;
       assign s3_sc_pred_o        = 1'b0;
       assign s3_sc_low_conf_o    = 1'b0;
+      assign mbist_rdata_o       = '0;
     end
   endgenerate
 
@@ -888,6 +917,8 @@ module core_bpu_tage_scl #(
                        s2_pc_i, s2_tage_tag_i, s2_ghr_lo_i, s3_advance_i, s3_flush_i, loop_recover_i,
                        train_i.start_pc[30:10], train_i.cfi_offset, train_i.cfi_is_rvc,
                        train_i.mispredicted, train_i.actual_target, train_i.meta,
-                       train_tage_idx_i, train_tage_tag_i, arch_ghr_lo_i};
+                       train_tage_idx_i, train_tage_tag_i, arch_ghr_lo_i,
+                       mbist_en_i, mbist_csb0_i, mbist_web0_i, mbist_wmask0_i,
+                       mbist_addr0_i, mbist_din0_i, mbist_csb1_i, mbist_addr1_i, mbist_rd_p1_i};
 
 endmodule

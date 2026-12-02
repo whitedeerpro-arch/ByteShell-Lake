@@ -110,30 +110,55 @@ module core_m0_smoke_top (
     .grant_idx_o    (age_grant_idx_o)
   );
 
+  /* verilator lint_off UNUSED */
+  logic [31:0] sram2k_mbist_d0_unused, sram2k_mbist_d1_unused;
+  logic [31:0] sram1k_mbist_d0_unused, sram1k_mbist_d1_unused;
+  /* verilator lint_on UNUSED */
+
   core_sram_1rw1r_wrap #(.ADDR_W(9)) u_sram2k (
-    .clk_i    (clk_i),
-    .csb0_i   (sram2k_csb0_i),
-    .web0_i   (sram2k_web0_i),
-    .wmask0_i (sram2k_wmask0_i),
-    .addr0_i  (sram2k_addr0_i),
-    .din0_i   (sram2k_din0_i),
-    .dout0_o  (sram2k_dout0_raw),
-    .csb1_i   (sram2k_csb1_i),
-    .addr1_i  (sram2k_addr1_i),
-    .dout1_o  (sram2k_dout1_raw)
+    .clk_i           (clk_i),
+    .csb0_i          (sram2k_csb0_i),
+    .web0_i          (sram2k_web0_i),
+    .wmask0_i        (sram2k_wmask0_i),
+    .addr0_i         (sram2k_addr0_i),
+    .din0_i          (sram2k_din0_i),
+    .dout0_o         (sram2k_dout0_raw),
+    .csb1_i          (sram2k_csb1_i),
+    .addr1_i         (sram2k_addr1_i),
+    .dout1_o         (sram2k_dout1_raw),
+    .mbist_en_i      (1'b0),
+    .mbist_csb0_i    (1'b1),
+    .mbist_web0_i    (1'b1),
+    .mbist_wmask0_i  (4'b0),
+    .mbist_addr0_i   (9'b0),
+    .mbist_din0_i    (32'b0),
+    .mbist_csb1_i    (1'b1),
+    .mbist_addr1_i   (9'b0),
+    .mbist_dout0_q_o (sram2k_mbist_d0_unused),
+    .mbist_dout1_q_o (sram2k_mbist_d1_unused)
   );
 
   core_sram_1rw1r_wrap #(.ADDR_W(8)) u_sram1k (
-    .clk_i    (clk_i),
-    .csb0_i   (sram1k_csb0_i),
-    .web0_i   (sram1k_web0_i),
-    .wmask0_i (sram1k_wmask0_i),
-    .addr0_i  (sram1k_addr0_i),
-    .din0_i   (sram1k_din0_i),
-    .dout0_o  (sram1k_dout0_raw),
-    .csb1_i   (sram1k_csb1_i),
-    .addr1_i  (sram1k_addr1_i),
-    .dout1_o  (sram1k_dout1_raw)
+    .clk_i           (clk_i),
+    .csb0_i          (sram1k_csb0_i),
+    .web0_i          (sram1k_web0_i),
+    .wmask0_i        (sram1k_wmask0_i),
+    .addr0_i         (sram1k_addr0_i),
+    .din0_i          (sram1k_din0_i),
+    .dout0_o         (sram1k_dout0_raw),
+    .csb1_i          (sram1k_csb1_i),
+    .addr1_i         (sram1k_addr1_i),
+    .dout1_o         (sram1k_dout1_raw),
+    .mbist_en_i      (1'b0),
+    .mbist_csb0_i    (1'b1),
+    .mbist_web0_i    (1'b1),
+    .mbist_wmask0_i  (4'b0),
+    .mbist_addr0_i   (8'b0),
+    .mbist_din0_i    (32'b0),
+    .mbist_csb1_i    (1'b1),
+    .mbist_addr1_i   (8'b0),
+    .mbist_dout0_q_o (sram1k_mbist_d0_unused),
+    .mbist_dout1_q_o (sram1k_mbist_d1_unused)
   );
 
   always_ff @(posedge clk_i) begin

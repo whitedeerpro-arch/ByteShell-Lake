@@ -99,7 +99,21 @@ module core_memblock #(
 
   output mmio_req_t                     mmio_req_o,
   input  logic                          mmio_req_ready_i,
-  input  mmio_rsp_t                     mmio_rsp_i
+  input  mmio_rsp_t                     mmio_rsp_i,
+
+  // --------------------------------------------------------------------------
+  // Timing-Safe MBIST Sideband (2x 2KB OpenRAM D-Cache Data Arrays)
+  // --------------------------------------------------------------------------
+  input  logic                          mbist_en_i,
+  input  logic                          mbist_csb0_i,
+  input  logic                          mbist_web0_i,
+  input  logic [3:0]                    mbist_wmask0_i,
+  input  logic [8:0]                    mbist_addr0_i,
+  input  logic [31:0]                   mbist_din0_i,
+  input  logic                          mbist_csb1_i,
+  input  logic [8:0]                    mbist_addr1_i,
+  input  logic                          mbist_rd_p1_i,
+  output logic [1:0][31:0]              mbist_rdata_o
 );
 
   // ==========================================================================
@@ -633,7 +647,17 @@ module core_memblock #(
     .dmem_req_o          (dmem_req_o),
     .dmem_req_ready_i    (dmem_req_ready_i),
     .dmem_rsp_i          (dmem_rsp_i),
-    .dmem_rsp_ready_o    (dmem_rsp_ready_o)
+    .dmem_rsp_ready_o    (dmem_rsp_ready_o),
+    .mbist_en_i          (mbist_en_i),
+    .mbist_csb0_i        (mbist_csb0_i),
+    .mbist_web0_i        (mbist_web0_i),
+    .mbist_wmask0_i      (mbist_wmask0_i),
+    .mbist_addr0_i       (mbist_addr0_i),
+    .mbist_din0_i        (mbist_din0_i),
+    .mbist_csb1_i        (mbist_csb1_i),
+    .mbist_addr1_i       (mbist_addr1_i),
+    .mbist_rd_p1_i       (mbist_rd_p1_i),
+    .mbist_rdata_o       (mbist_rdata_o)
   );
 
   // ==========================================================================

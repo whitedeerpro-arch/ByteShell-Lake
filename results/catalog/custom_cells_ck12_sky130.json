@@ -1,0 +1,497 @@
+{
+  "library": "sky130_ck12_hs",
+  "site": "unit (0.48 x 3.33 um, 12-track sky130_fd_sc_hs compatible)",
+  "pg_architecture": "Tapless 4-PG-pin (VPWR/VGND/VPB/VNB), native OpenROAD replace_cell / swapMaster / repair_timing compatible",
+  "devices": "SKY130A BSIM4 sky130_fd_pr__pfet_01v8 + sky130_fd_pr__nfet_01v8_lvt (L=0.15 um)",
+  "signoff_gates": {
+    "all_cells_magic_drc_fast": 0,
+    "all_cells_magic_drc_full": 0,
+    "abutment_drc_vs_hs_inv2_lr": 0,
+    "all_cells_netgen_lvs": "MATCH",
+    "yosys_sat_formal_equiv": "PASS",
+    "openroad_equiv_cells_and_replace_cell": "PASS (4/4 eq=1 arc=1)",
+    "liberty_internal_power_and_leakage": true,
+    "mixed_pnr_drt_drvs": 0,
+    "mixed_pnr_antennas": 0,
+    "mixed_pnr_magic_drc_full": 0,
+    "mixed_pnr_netgen_lvs": "MATCH"
+  },
+  "deliverables": {
+    "lef": "lib/sky130_ck12_hs/lef/sky130_ck12_hs.lef",
+    "lib_tt": "lib/sky130_ck12_hs/lib/sky130_ck12_hs__tt_025C_1v80.lib",
+    "lib_ss": "lib/sky130_ck12_hs/lib/sky130_ck12_hs__ss_100C_1v60.lib",
+    "lib_ff": "lib/sky130_ck12_hs/lib/sky130_ck12_hs__ff_n40C_1v95.lib",
+    "spice": "lib/sky130_ck12_hs/spice/sky130_ck12_hs.spice",
+    "verilog": "lib/sky130_ck12_hs/verilog/sky130_ck12_hs.v",
+    "gds_merged": "lib/sky130_ck12_hs/gds/sky130_ck12_hs.gds",
+    "mag_dir": "lib/sky130_ck12_hs/mag/"
+  },
+  "cells": {
+    "sky130_ck12_buf_16": {
+      "topology": "Skewed 2-stage 16x buffer (6p/4n -> 14p/10n, SVT pfet_01v8 + LVT nfet_01v8_lvt)",
+      "width_um": 12.0,
+      "height_um": 3.33,
+      "sites": 25,
+      "area_um2": 39.96,
+      "transistors": 34,
+      "magic_drc_fast": 0,
+      "magic_drc_full": 0,
+      "netgen_lvs": "MATCH",
+      "yosys_sat_equiv": "PASS",
+      "eval_condition": "slew=80ps, Cload=40fF",
+      "measured_pex": {
+        "tt_025C_1v80": {
+          "delay_rise_ns": 0.0823,
+          "delay_fall_ns": 0.0875,
+          "delay_worst_ns": 0.0875,
+          "cin_A_ff": 10.4,
+          "internal_power_rise_pj": 0.1175,
+          "internal_power_fall_pj": 0.0219,
+          "leakage_nw": 2.8518
+        },
+        "ss_100C_1v60": {
+          "delay_rise_ns": 0.1344,
+          "delay_fall_ns": 0.1355,
+          "delay_worst_ns": 0.1355,
+          "cin_A_ff": 10.85,
+          "internal_power_rise_pj": 0.1099,
+          "internal_power_fall_pj": 0.021,
+          "leakage_nw": 1.318
+        },
+        "ff_n40C_1v95": {
+          "delay_rise_ns": 0.0541,
+          "delay_fall_ns": 0.0609,
+          "delay_worst_ns": 0.0609,
+          "cin_A_ff": 9.91,
+          "internal_power_rise_pj": 0.1416,
+          "internal_power_fall_pj": 0.033,
+          "leakage_nw": 2.8519
+        }
+      },
+      "hs_baselines": {
+        "tt_025C_1v80": {
+          "hs__buf_8": {
+            "area_um2": 19.1808,
+            "cin_A_ff": 8.59,
+            "rise_ns": 0.1049,
+            "fall_ns": 0.1224,
+            "worst_ns": 0.1224
+          },
+          "hs__buf_16_drc_excl": {
+            "area_um2": 35.1648,
+            "cin_A_ff": 16.25,
+            "rise_ns": 0.0901,
+            "fall_ns": 0.1119,
+            "worst_ns": 0.1119
+          },
+          "hs__bufbuf_16": {
+            "area_um2": 43.1568,
+            "cin_A_ff": 3.13,
+            "rise_ns": 0.1902,
+            "fall_ns": 0.2134,
+            "worst_ns": 0.2134
+          }
+        },
+        "ss_100C_1v60": {
+          "hs__buf_8": {
+            "area_um2": 19.1808,
+            "cin_A_ff": 8.64,
+            "rise_ns": 0.1629,
+            "fall_ns": 0.1891,
+            "worst_ns": 0.1891
+          },
+          "hs__buf_16_drc_excl": {
+            "area_um2": 35.1648,
+            "cin_A_ff": 16.92,
+            "rise_ns": 0.1397,
+            "fall_ns": 0.1745,
+            "worst_ns": 0.1745
+          },
+          "hs__bufbuf_16": {
+            "area_um2": 43.1568,
+            "cin_A_ff": 3.1,
+            "rise_ns": 0.3138,
+            "fall_ns": 0.3557,
+            "worst_ns": 0.3557
+          }
+        },
+        "ff_n40C_1v95": {
+          "hs__buf_8": {
+            "area_um2": 19.1808,
+            "cin_A_ff": 7.72,
+            "rise_ns": 0.072,
+            "fall_ns": 0.09,
+            "worst_ns": 0.09
+          },
+          "hs__buf_16_drc_excl": {
+            "area_um2": 35.1648,
+            "cin_A_ff": 15.59,
+            "rise_ns": 0.0608,
+            "fall_ns": 0.0817,
+            "worst_ns": 0.0817
+          },
+          "hs__bufbuf_16": {
+            "area_um2": 43.1568,
+            "cin_A_ff": 2.8,
+            "rise_ns": 0.1277,
+            "fall_ns": 0.1475,
+            "worst_ns": 0.1475
+          }
+        }
+      },
+      "tt_speedup_vs_bufbuf_16_x": 2.44,
+      "tt_speedup_vs_buf_16_x": 1.28
+    },
+    "sky130_ck12_dfxtp_fast": {
+      "topology": "Split-poly TG MS-DFF (3p/2n master + 2x clk + 2x slave TG + decoupled 4x Q, LVT NMOS)",
+      "width_um": 15.84,
+      "height_um": 3.33,
+      "sites": 33,
+      "area_um2": 52.7472,
+      "transistors": 37,
+      "magic_drc_fast": 0,
+      "magic_drc_full": 0,
+      "netgen_lvs": "MATCH",
+      "yosys_sat_equiv": "PASS",
+      "eval_condition": "slew=80ps, Cload=15fF",
+      "measured_pex": {
+        "tt_025C_1v80": {
+          "clk_q_rise_ns": 0.1175,
+          "clk_q_fall_ns": 0.1126,
+          "clk_q_worst_ns": 0.1175,
+          "setup_worst_ns": 0.05,
+          "hold_worst_ns": 0.0378,
+          "clk_q_plus_setup_ns": 0.1675,
+          "pin_caps_ff": {
+            "CLK": 4.15,
+            "D": 8.88
+          },
+          "internal_power_clk_q_rise_pj": 0.071,
+          "internal_power_clk_q_fall_pj": 0.0226,
+          "leakage_nw": 2.8491
+        },
+        "ss_100C_1v60": {
+          "clk_q_rise_ns": 0.2083,
+          "clk_q_fall_ns": 0.2077,
+          "clk_q_worst_ns": 0.2083,
+          "setup_worst_ns": 0.0656,
+          "hold_worst_ns": 0.0467,
+          "clk_q_plus_setup_ns": 0.2739,
+          "pin_caps_ff": {
+            "CLK": 4.29,
+            "D": 9.38
+          },
+          "internal_power_clk_q_rise_pj": 0.0548,
+          "internal_power_clk_q_fall_pj": 0.0177,
+          "leakage_nw": 1.9458
+        },
+        "ff_n40C_1v95": {
+          "clk_q_rise_ns": 0.0693,
+          "clk_q_fall_ns": 0.0646,
+          "clk_q_worst_ns": 0.0693,
+          "setup_worst_ns": 0.0478,
+          "hold_worst_ns": 0.0311,
+          "clk_q_plus_setup_ns": 0.1171,
+          "pin_caps_ff": {
+            "CLK": 3.99,
+            "D": 8.38
+          },
+          "internal_power_clk_q_rise_pj": 0.0752,
+          "internal_power_clk_q_fall_pj": 0.0326,
+          "leakage_nw": 1.9793
+        }
+      },
+      "hs_baseline_cell": "sky130_fd_sc_hs__dfxtp_4",
+      "hs_baselines": {
+        "tt_025C_1v80": {
+          "area_um2": 31.968,
+          "cin_CLK_ff": 3.06,
+          "rise_ns": 0.258,
+          "fall_ns": 0.2406,
+          "worst_ns": 0.258,
+          "setup_ns": 0.1192,
+          "clk_q_plus_setup_ns": 0.3772
+        },
+        "ss_100C_1v60": {
+          "area_um2": 31.968,
+          "cin_CLK_ff": 3.1,
+          "rise_ns": 0.438,
+          "fall_ns": 0.4184,
+          "worst_ns": 0.438,
+          "setup_ns": 0.2659,
+          "clk_q_plus_setup_ns": 0.7039
+        },
+        "ff_n40C_1v95": {
+          "area_um2": 31.968,
+          "cin_CLK_ff": 3.02,
+          "rise_ns": 0.1707,
+          "fall_ns": 0.1563,
+          "worst_ns": 0.1707,
+          "setup_ns": 0.0833,
+          "clk_q_plus_setup_ns": 0.254
+        }
+      },
+      "tt_clk_q_plus_setup_speedup_x": 2.25,
+      "ss_clk_q_plus_setup_speedup_x": 2.57
+    },
+    "sky130_ck12_dfrtp_fast": {
+      "topology": "Split-poly async active-low reset TG MS-DFF (2x Master NAND2 + Slave RESET_B PMOS + 4x Q, LVT NMOS)",
+      "width_um": 18.72,
+      "height_um": 3.33,
+      "sites": 39,
+      "area_um2": 62.3376,
+      "transistors": 42,
+      "magic_drc_fast": 0,
+      "magic_drc_full": 0,
+      "netgen_lvs": "MATCH",
+      "yosys_sat_equiv": "PASS",
+      "eval_condition": "slew=80ps, Cload=15fF",
+      "measured_pex": {
+        "tt_025C_1v80": {
+          "clk_q_rise_ns": 0.129,
+          "clk_q_fall_ns": 0.1206,
+          "clk_q_worst_ns": 0.129,
+          "setup_worst_ns": 0.05,
+          "hold_worst_ns": 0.04,
+          "clk_q_plus_setup_ns": 0.179,
+          "pin_caps_ff": {
+            "CLK": 4.15,
+            "D": 7.71,
+            "RESET_B": 5.31
+          },
+          "internal_power_clk_q_rise_pj": 0.07,
+          "internal_power_clk_q_fall_pj": 0.0239,
+          "leakage_nw": 4.3706,
+          "async_to_q_ns": 0.1041,
+          "recovery_ns": 0.0111,
+          "removal_ns": 0.0711
+        },
+        "ss_100C_1v60": {
+          "clk_q_rise_ns": 0.2366,
+          "clk_q_fall_ns": 0.2253,
+          "clk_q_worst_ns": 0.2366,
+          "setup_worst_ns": 0.0656,
+          "hold_worst_ns": 0.0489,
+          "clk_q_plus_setup_ns": 0.3021,
+          "pin_caps_ff": {
+            "CLK": 4.29,
+            "D": 8.12,
+            "RESET_B": 5.5
+          },
+          "internal_power_clk_q_rise_pj": 0.0565,
+          "internal_power_clk_q_fall_pj": 0.0184,
+          "leakage_nw": 2.1959,
+          "async_to_q_ns": 0.1675,
+          "recovery_ns": 0.0067,
+          "removal_ns": 0.0644
+        },
+        "ff_n40C_1v95": {
+          "clk_q_rise_ns": 0.0742,
+          "clk_q_fall_ns": 0.0692,
+          "clk_q_worst_ns": 0.0742,
+          "setup_worst_ns": 0.0478,
+          "hold_worst_ns": 0.0311,
+          "clk_q_plus_setup_ns": 0.122,
+          "pin_caps_ff": {
+            "CLK": 3.99,
+            "D": 7.3,
+            "RESET_B": 5.08
+          },
+          "internal_power_clk_q_rise_pj": 0.0759,
+          "internal_power_clk_q_fall_pj": 0.0332,
+          "leakage_nw": 2.6109,
+          "async_to_q_ns": 0.0698,
+          "recovery_ns": 0.02,
+          "removal_ns": 0.04
+        }
+      },
+      "hs_baseline_cell": "sky130_fd_sc_hs__dfrtp_4",
+      "hs_baselines": {
+        "tt_025C_1v80": {
+          "area_um2": 44.7552,
+          "cin_CLK_ff": 3.04,
+          "rise_ns": 0.277,
+          "fall_ns": 0.2422,
+          "worst_ns": 0.277,
+          "setup_ns": 0.1556,
+          "clk_q_plus_setup_ns": 0.4326
+        },
+        "ss_100C_1v60": {
+          "area_um2": 44.7552,
+          "cin_CLK_ff": 3.13,
+          "rise_ns": 0.4613,
+          "fall_ns": 0.4103,
+          "worst_ns": 0.4613,
+          "setup_ns": 0.3552,
+          "clk_q_plus_setup_ns": 0.8165
+        },
+        "ff_n40C_1v95": {
+          "area_um2": 44.7552,
+          "cin_CLK_ff": 3.06,
+          "rise_ns": 0.1824,
+          "fall_ns": 0.1595,
+          "worst_ns": 0.1824,
+          "setup_ns": 0.1038,
+          "clk_q_plus_setup_ns": 0.2863
+        }
+      },
+      "tt_clk_q_plus_setup_speedup_x": 2.42,
+      "ss_clk_q_plus_setup_speedup_x": 2.7
+    },
+    "sky130_ck12_dfstp_fast": {
+      "topology": "Split-poly async active-low set TG MS-DFF (3p/2n Master NOR2 + Slave sethi NMOS + 4x Q, LVT NMOS)",
+      "width_um": 21.12,
+      "height_um": 3.33,
+      "sites": 44,
+      "area_um2": 70.3296,
+      "transistors": 45,
+      "magic_drc_fast": 0,
+      "magic_drc_full": 0,
+      "netgen_lvs": "MATCH",
+      "yosys_sat_equiv": "PASS",
+      "eval_condition": "slew=80ps, Cload=15fF",
+      "measured_pex": {
+        "tt_025C_1v80": {
+          "clk_q_rise_ns": 0.1183,
+          "clk_q_fall_ns": 0.1234,
+          "clk_q_worst_ns": 0.1234,
+          "setup_worst_ns": 0.0633,
+          "hold_worst_ns": 0.0378,
+          "clk_q_plus_setup_ns": 0.1868,
+          "pin_caps_ff": {
+            "CLK": 4.15,
+            "D": 8.88,
+            "SET_B": 2.08
+          },
+          "internal_power_clk_q_rise_pj": 0.0708,
+          "internal_power_clk_q_fall_pj": 0.0238,
+          "leakage_nw": 4.3816,
+          "async_to_q_ns": 0.1682,
+          "recovery_ns": 0.08,
+          "removal_ns": 0.0089
+        },
+        "ss_100C_1v60": {
+          "clk_q_rise_ns": 0.2104,
+          "clk_q_fall_ns": 0.2356,
+          "clk_q_worst_ns": 0.2356,
+          "setup_worst_ns": 0.0878,
+          "hold_worst_ns": 0.04,
+          "clk_q_plus_setup_ns": 0.3234,
+          "pin_caps_ff": {
+            "CLK": 4.29,
+            "D": 9.38,
+            "SET_B": 2.15
+          },
+          "internal_power_clk_q_rise_pj": 0.0549,
+          "internal_power_clk_q_fall_pj": 0.0183,
+          "leakage_nw": 2.2067,
+          "async_to_q_ns": 0.2751,
+          "recovery_ns": 0.1244,
+          "removal_ns": 0.0
+        },
+        "ff_n40C_1v95": {
+          "clk_q_rise_ns": 0.0697,
+          "clk_q_fall_ns": 0.0703,
+          "clk_q_worst_ns": 0.0703,
+          "setup_worst_ns": 0.0633,
+          "hold_worst_ns": 0.0311,
+          "clk_q_plus_setup_ns": 0.1336,
+          "pin_caps_ff": {
+            "CLK": 3.99,
+            "D": 8.38,
+            "SET_B": 2.0
+          },
+          "internal_power_clk_q_rise_pj": 0.075,
+          "internal_power_clk_q_fall_pj": 0.033,
+          "leakage_nw": 2.4034,
+          "async_to_q_ns": 0.1185,
+          "recovery_ns": 0.06,
+          "removal_ns": 0.0267
+        }
+      },
+      "hs_baseline_cell": "sky130_fd_sc_hs__dfstp_2",
+      "hs_baselines": {
+        "tt_025C_1v80": {
+          "area_um2": 39.96,
+          "cin_CLK_ff": 3.23,
+          "rise_ns": 0.2577,
+          "fall_ns": 0.2577,
+          "worst_ns": 0.2577,
+          "setup_ns": 0.1579,
+          "clk_q_plus_setup_ns": 0.4156
+        },
+        "ss_100C_1v60": {
+          "area_um2": 39.96,
+          "cin_CLK_ff": 3.1,
+          "rise_ns": 0.4277,
+          "fall_ns": 0.4356,
+          "worst_ns": 0.4356,
+          "setup_ns": 0.3714,
+          "clk_q_plus_setup_ns": 0.807
+        },
+        "ff_n40C_1v95": {
+          "area_um2": 39.96,
+          "cin_CLK_ff": 3.04,
+          "rise_ns": 0.1716,
+          "fall_ns": 0.1693,
+          "worst_ns": 0.1716,
+          "setup_ns": 0.1047,
+          "clk_q_plus_setup_ns": 0.2762
+        }
+      },
+      "tt_clk_q_plus_setup_speedup_x": 2.22,
+      "ss_clk_q_plus_setup_speedup_x": 2.5
+    }
+  },
+  "mixed_12t_smoke_pnr": {
+    "test_module": "ck12_smoke_test",
+    "target_period_ns": 1.6,
+    "baseline_pure_hs": {
+      "openroad_drt_drvs": 0,
+      "antenna_violations": 0,
+      "custom_cell_counts": {
+        "sky130_ck12_buf_16": 0,
+        "sky130_ck12_dfxtp_fast": 0,
+        "sky130_ck12_dfrtp_fast": 0,
+        "sky130_ck12_dfstp_fast": 0
+      },
+      "tt_wns_ns": -0.837,
+      "tt_fmax_mhz": 410.3,
+      "ss_wns_ns": -2.6318,
+      "ss_fmax_mhz": 236.3,
+      "ff_hold_wns_ns": 0.1254,
+      "power_tt": {
+        "internal_w": 0.00411,
+        "switching_w": 0.0015,
+        "leakage_w": 4.2e-08,
+        "total_w": 0.00561
+      }
+    },
+    "mixed_hs_plus_ck12": {
+      "openroad_drt_drvs": 0,
+      "antenna_violations": 0,
+      "custom_cell_counts": {
+        "sky130_ck12_buf_16": 4,
+        "sky130_ck12_dfxtp_fast": 24,
+        "sky130_ck12_dfrtp_fast": 16,
+        "sky130_ck12_dfstp_fast": 13
+      },
+      "tt_wns_ns": -0.7294,
+      "tt_fmax_mhz": 429.3,
+      "ss_wns_ns": -2.3377,
+      "ss_fmax_mhz": 254.0,
+      "ff_hold_wns_ns": 0.057,
+      "power_tt": {
+        "internal_w": 0.0042,
+        "switching_w": 0.00179,
+        "leakage_w": 2.38e-07,
+        "total_w": 0.00598
+      },
+      "magic_drc_full": 0,
+      "gds_exists": true,
+      "netgen_lvs": "MATCH"
+    },
+    "tt_fmax_speedup_pct": 4.6,
+    "ss_fmax_speedup_pct": 7.5
+  }
+}

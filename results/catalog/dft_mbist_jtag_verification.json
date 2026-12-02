@@ -1,0 +1,85 @@
+{
+  "feature": "Timing-Safe 8-SRAM March C- MBIST + IEEE 1149.1 JTAG TAP",
+  "version": "v1.2.1-dft-signoff",
+  "rtl_files": {
+    "new": [
+      "rtl/dft/core_mbist_ctrl.sv",
+      "rtl/dft/core_jtag_tap.sv"
+    ],
+    "modified": [
+      "rtl/sram/core_sram_1rw1r_wrap.sv",
+      "rtl/frontend/core_icache.sv",
+      "rtl/frontend/core_bpu_tage_scl.sv",
+      "rtl/frontend/core_bpu.sv",
+      "rtl/memblock/core_dcache.sv",
+      "rtl/memblock/core_memblock.sv",
+      "rtl/top/core_cpu_top.sv",
+      "rtl/top/core_cpu_asic_top.sv",
+      "rtl/top/core_soc_top.sv",
+      "rtl/top/core_m0_smoke_top.sv"
+    ]
+  },
+  "architecture": {
+    "jtag_idcode": "0x0120B511",
+    "jtag_ir_width": 4,
+    "jtag_instructions": {
+      "IDCODE": "4'b0001",
+      "MBIST_CTRL": "4'b0010",
+      "MBIST_STATUS": "4'b0011",
+      "BYPASS": "4'b1111"
+    },
+    "jtag_cdc": "Async TCK <-> clk_i (2-FF/3-FF synchronizers + edge-qualified start pulse; TDO launched on negedge TCK)",
+    "sram_macros_covered": 8,
+    "sram_macro_list": [
+      "ICACHE_WAY0 (2KB 32x512)",
+      "ICACHE_WAY1 (2KB 32x512)",
+      "DCACHE_WAY0 (2KB 32x512)",
+      "DCACHE_WAY1 (2KB 32x512)",
+      "TAGE_T1 (1KB 32x256)",
+      "TAGE_T2 (1KB 32x256)",
+      "TAGE_T3 (1KB 32x256)",
+      "TAGE_T4 (1KB 32x256)"
+    ],
+    "mbist_algorithm": "Parallel 8-macro March C- (10N) + 1-hot wmask0[3:0] byte-mask walk + simultaneous Port-0 Write (a) / Port-1 Read (a^1) dual-port disturb check",
+    "mbist_total_cycles": 10756,
+    "mbist_runtime_us_at_160mhz": 67.23,
+    "timing_safety_invariant": "Zero combinational gates added to OpenRAM negedge-launched dout0/dout1 capture path; input-only 2:1 mux gated by mbist_en_i + dedicated unreset posedge MBIST capture flops per SRAM wrapper"
+  },
+  "synth_overhead_sky130a_hs": {
+    "core_mbist_ctrl_stdcells": 794,
+    "core_jtag_tap_stdcells": 303,
+    "sram_collars_8x_stdcells": 960,
+    "post_flop_readback_mux_stdcells": 256,
+    "total_dft_stdcells": 2313,
+    "chip_area_overhead_pct": 0.94,
+    "inferred_latches": 0,
+    "comb_gates_added_on_sram_dout_path": 0
+  },
+  "verification_gates": {
+    "make_lint": "PASS (0 warnings)",
+    "make_test_m0": "PASS",
+    "make_lint_soc": "PASS (0 warnings on soc_sim_wrap and core_cpu_asic_top)",
+    "make_test_dft": {
+      "status": "PASS (6/6 tests, Verilator -Wall -DSIM_OPENRAM_NEGEDGE, async 10.6:1 clk_i/jtag_tck_i)",
+      "tests": [
+        "TRST_N + 5xTMS=1 reset + IDCODE (0x0120B511) + BYPASS",
+        "Clean 8-SRAM parallel MBIST pass (10,756 cycles, fail_mask=0x00)",
+        "Injected 2KB D$ Way1 bit fault detection",
+        "Injected 1KB TAGE T3 bit fault detection",
+        "Simultaneous multi-macro fault detection + byte-mask wmask0 leak fault",
+        "Port-1-only read disturb fault + clean re-run recovery"
+      ]
+    },
+    "lockstep_rvfi_difftest_regression": {
+      "iss_smoke_cycles": 563,
+      "priv_sv32_test_cycles": 2273,
+      "ooo_stress_cycles": 23466,
+      "ooo_stress_ipc": 0.8193,
+      "linux_1m_cycles": 1789547,
+      "linux_1m_ipc": 0.5588,
+      "linux_1m_br_acc_pct": 94.27,
+      "linux_1m_diff_err": 0,
+      "cycle_identical_vs_pre_dft": true
+    }
+  }
+}

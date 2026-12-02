@@ -73,7 +73,21 @@ module core_dcache (
   output mem_burst_req_t  dmem_req_o,
   input  logic            dmem_req_ready_i,
   input  mem_burst_rsp_t  dmem_rsp_i,
-  output logic            dmem_rsp_ready_o
+  output logic            dmem_rsp_ready_o,
+
+  // --------------------------------------------------------------------------
+  // Timing-Safe MBIST Sideband (2x 2KB OpenRAM Data Arrays: Way 0, Way 1)
+  // --------------------------------------------------------------------------
+  input  logic            mbist_en_i,
+  input  logic            mbist_csb0_i,
+  input  logic            mbist_web0_i,
+  input  logic [3:0]      mbist_wmask0_i,
+  input  logic [8:0]      mbist_addr0_i,
+  input  logic [31:0]     mbist_din0_i,
+  input  logic            mbist_csb1_i,
+  input  logic [8:0]      mbist_addr1_i,
+  input  logic            mbist_rd_p1_i,
+  output logic [1:0][31:0] mbist_rdata_o
 );
 
   // --------------------------------------------------------------------------
@@ -177,31 +191,58 @@ module core_dcache (
   logic [31:0] way0_dout0_cap_q, way1_dout0_cap_q;
   logic [31:0] way0_dout1_cap_q, way1_dout1_cap_q;
 
+  logic [31:0] way0_mbist_d0_q, way0_mbist_d1_q;
+  logic [31:0] way1_mbist_d0_q, way1_mbist_d1_q;
+
   core_sram_1rw1r_wrap #(.ADDR_W(9)) u_data_way0 (
-    .clk_i    (clk_i),
-    .csb0_i   (p0_way0_csb),
-    .web0_i   (p0_web),
-    .wmask0_i (p0_wmask),
-    .addr0_i  (p0_addr),
-    .din0_i   (p0_din),
-    .dout0_o  (way0_dout0_raw),
-    .csb1_i   (p1_way0_csb),
-    .addr1_i  (p1_addr),
-    .dout1_o  (way0_dout1_raw)
+    .clk_i           (clk_i),
+    .csb0_i          (p0_way0_csb),
+    .web0_i          (p0_web),
+    .wmask0_i        (p0_wmask),
+    .addr0_i         (p0_addr),
+    .din0_i          (p0_din),
+    .dout0_o         (way0_dout0_raw),
+    .csb1_i          (p1_way0_csb),
+    .addr1_i         (p1_addr),
+    .dout1_o         (way0_dout1_raw),
+    .mbist_en_i      (mbist_en_i),
+    .mbist_csb0_i    (mbist_csb0_i),
+    .mbist_web0_i    (mbist_web0_i),
+    .mbist_wmask0_i  (mbist_wmask0_i),
+    .mbist_addr0_i   (mbist_addr0_i),
+    .mbist_din0_i    (mbist_din0_i),
+    .mbist_csb1_i    (mbist_csb1_i),
+    .mbist_addr1_i   (mbist_addr1_i),
+    .mbist_dout0_q_o (way0_mbist_d0_q),
+    .mbist_dout1_q_o (way0_mbist_d1_q)
   );
 
   core_sram_1rw1r_wrap #(.ADDR_W(9)) u_data_way1 (
-    .clk_i    (clk_i),
-    .csb0_i   (p0_way1_csb),
-    .web0_i   (p0_web),
-    .wmask0_i (p0_wmask),
-    .addr0_i  (p0_addr),
-    .din0_i   (p0_din),
-    .dout0_o  (way1_dout0_raw),
-    .csb1_i   (p1_way1_csb),
-    .addr1_i  (p1_addr),
-    .dout1_o  (way1_dout1_raw)
+    .clk_i           (clk_i),
+    .csb0_i          (p0_way1_csb),
+    .web0_i          (p0_web),
+    .wmask0_i        (p0_wmask),
+    .addr0_i         (p0_addr),
+    .din0_i          (p0_din),
+    .dout0_o         (way1_dout0_raw),
+    .csb1_i          (p1_way1_csb),
+    .addr1_i         (p1_addr),
+    .dout1_o         (way1_dout1_raw),
+    .mbist_en_i      (mbist_en_i),
+    .mbist_csb0_i    (mbist_csb0_i),
+    .mbist_web0_i    (mbist_web0_i),
+    .mbist_wmask0_i  (mbist_wmask0_i),
+    .mbist_addr0_i   (mbist_addr0_i),
+    .mbist_din0_i    (mbist_din0_i),
+    .mbist_csb1_i    (mbist_csb1_i),
+    .mbist_addr1_i   (mbist_addr1_i),
+    .mbist_dout0_q_o (way1_mbist_d0_q),
+    .mbist_dout1_q_o (way1_mbist_d1_q)
   );
+
+  // Post-capture-flop MBIST readback port select (full clock-cycle timing budget!)
+  assign mbist_rdata_o[0] = mbist_rd_p1_i ? way0_mbist_d1_q : way0_mbist_d0_q;
+  assign mbist_rdata_o[1] = mbist_rd_p1_i ? way1_mbist_d1_q : way1_mbist_d0_q;
 
   always_ff @(posedge clk_i) begin
     way0_dout0_cap_q <= way0_dout0_raw;

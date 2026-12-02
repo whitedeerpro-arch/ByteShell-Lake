@@ -8,7 +8,7 @@ include $(ROOT_DIR)/rtl/files.mk
 
 VERILATOR_LINT_FLAGS := --lint-only -Wall -I$(RTL_INC_DIR)
 
-.PHONY: help doctor hygiene setup-tools lint lint-soc test-m0 build-soc \
+.PHONY: help doctor hygiene setup-tools lint lint-soc test-m0 test-dft build-soc \
         synth-lut4-m0 synth-sky130-m0 synth-cpu-sky130 synth-cpu-lut4 \
         vcs-lint-m0 vcs-soc smoke clean
 
@@ -40,9 +40,11 @@ lint: $(RTL_HEADERS) $(RTL_M0_SMOKE)
 	$(VERILATOR) $(VERILATOR_LINT_FLAGS) --top-module core_m0_smoke_top $(RTL_M0_SMOKE)
 	@echo "[verilator:lint-m0] PASS"
 
-lint-soc: $(RTL_HEADERS) $(RTL_SOC_TOP) $(ROOT_DIR)/dv/verilator/soc_sim_wrap.sv
+lint-soc: $(RTL_HEADERS) $(RTL_SOC_TOP) $(RTL_CPU_ASIC) $(ROOT_DIR)/dv/verilator/soc_sim_wrap.sv
 	$(VERILATOR) $(VERILATOR_LINT_FLAGS) -Wno-UNUSED --top-module soc_sim_wrap \
 		$(RTL_SOC_TOP) $(ROOT_DIR)/dv/verilator/soc_sim_wrap.sv
+	$(VERILATOR) $(VERILATOR_LINT_FLAGS) -Wno-UNUSED --top-module core_cpu_asic_top \
+		$(RTL_CPU_ASIC)
 	@echo "[verilator:lint-soc] PASS"
 
 M0_OBJ_DIR := $(BUILD_DIR)/verilator/m0_smoke
@@ -56,6 +58,18 @@ test-m0: $(RTL_HEADERS) $(RTL_M0_SMOKE) $(ROOT_DIR)/dv/unit/m0_primitives_tb.cpp
 		$(RTL_M0_SMOKE) $(ROOT_DIR)/dv/unit/m0_primitives_tb.cpp
 	$(MAKE) -C $(M0_OBJ_DIR) -f Vcore_m0_smoke_top.mk
 	$(M0_SIM_BIN)
+
+DFT_OBJ_DIR := $(BUILD_DIR)/verilator/dft_mbist_jtag
+DFT_SIM_BIN := $(DFT_OBJ_DIR)/Vtb_dft_mbist_jtag
+
+test-dft: $(RTL_HEADERS) $(RTL_CPU_ASIC) $(ROOT_DIR)/dv/tb/tb_dft_mbist_jtag.sv $(ROOT_DIR)/dv/tb/tb_dft_mbist_jtag.cpp
+	@mkdir -p $(DFT_OBJ_DIR)
+	$(VERILATOR) --cc --exe -Wall -Wno-UNUSED -DSIM_OPENRAM_NEGEDGE -I$(RTL_INC_DIR) \
+		--Mdir $(DFT_OBJ_DIR) --top-module tb_dft_mbist_jtag \
+		-CFLAGS "-std=c++17 -O2" \
+		$(RTL_CPU_ASIC) $(ROOT_DIR)/dv/tb/tb_dft_mbist_jtag.sv $(ROOT_DIR)/dv/tb/tb_dft_mbist_jtag.cpp
+	$(MAKE) -j4 -C $(DFT_OBJ_DIR) -f Vtb_dft_mbist_jtag.mk
+	$(DFT_SIM_BIN)
 
 SOC_OBJ_DIR ?= $(BUILD_DIR)/verilator/soc_default
 SOC_GFLAGS  ?=

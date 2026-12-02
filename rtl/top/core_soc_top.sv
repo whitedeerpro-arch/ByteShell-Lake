@@ -72,6 +72,10 @@ module core_soc_top #(
 
   assign plic_irq_src = {5'd0, uart_irq, 10'd0}; // UART0 = PLIC IRQ #10 (QEMU virt aligned)
 
+  logic [7:0][31:0] cpu_mbist_rdata_unused;
+  logic             cpu_mbist_unused_ok;
+  assign cpu_mbist_unused_ok = &{1'b0, cpu_mbist_rdata_unused};
+
   core_cpu_top #(
     .BPU_PROFILE  (BPU_PROFILE),
     .ITLB_ENTRIES (ITLB_ENTRIES),
@@ -98,7 +102,19 @@ module core_soc_top #(
     .mmio_req_ready_i (cpu_mmio_req_ready),
     .mmio_rsp_i       (cpu_mmio_rsp),
     .rvfi_o           (rvfi_o),
-    .perf_evt_o       (perf_evt_o)
+    .perf_evt_o       (perf_evt_o),
+    .mbist_en_i       (1'b0),
+    .mbist_csb0_2k_i  (1'b1),
+    .mbist_csb0_1k_i  (1'b1),
+    .mbist_web0_i     (1'b1),
+    .mbist_wmask0_i   (4'h0),
+    .mbist_addr0_i    (9'd0),
+    .mbist_din0_i     (32'd0),
+    .mbist_csb1_2k_i  (1'b1),
+    .mbist_csb1_1k_i  (1'b1),
+    .mbist_addr1_i    (9'd0),
+    .mbist_rd_p1_i    (1'b0),
+    .mbist_rdata_o    (cpu_mbist_rdata_unused)
   );
 
   core_bus_xbar u_xbar (

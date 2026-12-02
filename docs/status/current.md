@@ -141,3 +141,45 @@
   - 9 宏含徽标子系统分色硅片版图：[sky130_v12_hs_plan_c_logo_layout.png](../../results/plots/sky130_v12_hs_plan_c_logo_layout.png)（清理前 8 宏对照：[sky130_v12_hs_plan_c_post_grt.png](../../results/plots/sky130_v12_hs_plan_c_post_grt.png)）
   - `sky130_ck_agy_logo` `met5/met4` 掩膜微距特写：[sky130_ck_agy_logo_closeup.png](../../results/plots/sky130_ck_agy_logo_closeup.png)
   - 3D 乱序执行可视化预览网格：[video_ooo_3d_preview_grid.png](../../results/plots/video_ooo_3d_preview_grid.png)
+
+---
+
+## 7. v1.2.1 `165.6 MHz` Post-GRT 冲频、12T 定制高速单元、8-SRAM MBIST/JTAG DFT 与全套物理签核台账
+
+> 唯一机器可读真源：[v1_2_sky130_route_b.json](../../results/catalog/v1_2_sky130_route_b.json)、[custom_cells_ck12_sky130.json](../../results/catalog/custom_cells_ck12_sky130.json)、[dft_mbist_jtag_verification.json](../../results/catalog/dft_mbist_jtag_verification.json)、[v1_2_signoff_power_ir_antenna.json](../../results/catalog/v1_2_signoff_power_ir_antenna.json)；6 面板物理签核总图：[sky130_v12_signoff_power_ir_antenna.png](../../results/plots/sky130_v12_signoff_power_ir_antenna.png)。
+
+### 7.1 `160+ MHz` Post-GRT 时序收敛与 12-Track 定制高速单元库 `sky130_ck12_hs`（[lib/sky130_ck12_hs/](../../lib/sky130_ck12_hs/)）
+
+- **12T 定制高速单元库（`SITE unit 0.48×3.33 µm`，无内置 Tap 4-PG 引脚，SVT PMOS + LVT NMOS，`ngspice 47` 3 角 PEX NLDM 含真实动态 `internal_power` & `leakage`）**：
+  - `sky130_ck12_buf_16`（`12.00×3.33 µm`, `34T`）：TT **`0.0875 ns`** / SS **`0.1355 ns`**（`Cin = 10.40 fF`，比合法 `bufbuf_16` 快 **`2.44×` TT / `2.63×` SS**，比 DRC 禁用 `buf_16` 还快 `1.28×` 且 `Cin` 降 `36%`）；
+  - `sky130_ck12_dfxtp_fast`（`15.84×3.33 µm`, `37T`）：TT `clk→Q+setup` **`0.1675 ns`** vs `dfxtp_4` `0.3772 ns`（**`2.25×` TT / `2.57×` SS**）；
+  - `sky130_ck12_dfrtp_fast`（`18.72×3.33 µm`, `42T`）：TT **`0.1790 ns`** vs `dfrtp_4` `0.4326 ns`（**`2.42×` TT / `2.70×` SS**）；
+  - `sky130_ck12_dfstp_fast`（`21.12×3.33 µm`, `45T`）：TT **`0.1868 ns`** vs `dfstp_2` `0.4156 ns`（**`2.22×` TT / `2.50×` SS**）；
+  - **全部 6 项签核通过**：4/4 单元 Magic `drc(full)=0`、与 `sky130_fd_sc_hs__inv_2` 左右拼接 `0` DRC、Netgen LVS `MATCH`、Yosys SAT `PASS`、OpenROAD `replace_cell` 零告警、混合 12T 烟测 PnR `DRV=0 / Antennas=0 / Magic drc(full)=0 / LVS=MATCH`。
+- **整芯 Post-GRT 实测演进（均经独立冷启动 OpenROAD 3D `global_route` 复验，`0` 颗 DRC 禁用单元）**：
+
+| 检查点 | 定制单元占比 | 3D 绕线溢出 / 线长 | **TT Post-GRT** (`1.00×` SRAM) | **`160 MHz` (`T=6.25ns`) 签核** | **SS Post-GRT** (`1.85×` SRAM) | **FF Post-GRT** (`0.65×` SRAM) | 3-Corner Hold | 32-bit 原始线速 / Linux 5.0 启动 |
+|---|---:|---|---:|---|---:|---:|---|---|
+| **v1.2 基线 (`04_grt_logo`)** | `0` (`0%`) | `5` / `26.15 m` | `156.94 MHz` (`-1.372 ns`) | FAIL (`-0.12 ns`) | `92.06 MHz` | `234.80 MHz` | 全角 MET | `5.02 Gbps` / `0.948 s` |
+| **Pure `hs` 冲频 (`04e`)** | `0` (`0%`) | **`2`** / `26.15 m` | **`161.95 MHz`** (`-1.175 ns`) | **PASS (`+0.075 ns`, `TNS=0`)** | **`94.45 MHz`** | **`241.35 MHz`** | **全角 MET** (`+0.105 / +0.200 / +0.056 ns`) | `5.18 Gbps` / `0.919 s` |
+| **12T `hs + ck12_hs` 外科 ECO (`04h` 冷复验)** | **`807` (`0.328%`)** | **`5`** / `26.17 m` (`40.97%`) | **`165.56 MHz`** (`-1.040 ns`, TNS **`-38.7%`**) | **PASS (`+0.210 ns`, `TNS=0`, `2.8×` 裕量)** | **`95.78 MHz`** | **`244.97 MHz`** (`TNS=0`) | **全角 MET** (`+0.097 / +0.180 / +0.056 ns`) | **`5.30 Gbps`** / **`0.899 s` (`<0.9s`)** |
+
+### 7.2 轻量级零时序代价 DFT：8-SRAM March C- MBIST + IEEE 1149.1 JTAG TAP
+
+- **架构与面积**：新增 [core_mbist_ctrl.sv](../../rtl/dft/core_mbist_ctrl.sv)（`794` 单元）与 [core_jtag_tap.sv](../../rtl/dft/core_jtag_tap.sv)（`303` 单元，`IDCODE = 32'h0120_B511`，异步 `TCK <-> clk_i` 2-FF/3-FF CDC，`negedge TCK` 输出 `TDO`）及 8 颗 OpenRAM 输入端单向 2:1 多路套环（`core_sram_1rw1r_wrap.sv`），**OpenRAM `negedge` 发射的 `dout0/dout1` 关键路径零新增组合门**；总综合开销 **`2,313` 单元（`0.94%` 面积），`0` 锁存器**。
+- **算法与全门禁回归**：8 宏并行 **March C- (10N) + 1-hot `wmask0[3:0]` 字节掩码巡检 + 同拍 P0W(`a`)/P1R(`a^1`) 双口干扰测试**，总耗时 **`10,756` 拍（`67.23 µs` @ 160 MHz）**；`make lint` / `make test-m0` / `make lint-soc`（0W）、`make test-dft`（**6/6 故障注入测试全通过**）、以及整机锁步 RVFI Diff-Test（含 **Linux 5.0 1M `1,789,547` 拍、`IPC 0.5588`、`br_acc 94.27%`、`diff_err=0`**）与 DFT 前 **100% 逐拍一致**。
+
+### 7.3 全芯功耗、双封装静态 IR Drop / EM 与双轨天线效应物理签核
+
+- **多翻转率 3-Corner 整芯功耗（`160 MHz`, OpenSTA `report_power`，已含全部 8 颗 OpenRAM 宏 **`60.09 mW`** 零重复计算）**：
+  - `act = 0.08`（Linux 典型活跃，TT）：**`906.3 mW`**（Int `695.2` + Sw `210.9` + Leak `0.134 mW`）；
+  - `act = 0.12`（高 IPC 活跃）：**TT `1,051.8 mW`**（3D Post-GRT `04h` 实测 `1,062 mW`，仅 `+0.97%`）、**SS (`100°C, 1.60V`) `1,012.6 mW`**（高温漏电 `166.9 mW = 16.5%`）、**FF (`-40°C, 1.95V`) `1,432.5 mW`**（高压漏电 `232.9 mW = 16.3%`）；
+  - `act = 0.20`（最大压力）：TT `1,343.1 mW` / SS `1,246.0 mW` / FF `1,764.7 mW`；
+  - **7 子系统 + CTS 归因（`160 MHz TT act=0.12`）**：CTS 时钟树与顶层中继 **`287.6 mW (27.3%)`**、Backend `247.7 mW (23.6%)`、BPU `226.1 mW (21.5%, 含 4×1KB TAGE SRAM 24.6 mW)`、MemBlock `157.7 mW (15.0%, 含 2×2KB D$ 17.8 mW)`、I$ `59.0 mW (5.6%, 含 2×2KB I$ 17.7 mW)`、FTQ `52.0 mW (4.9%)`、IFU+IBuf `21.7 mW (2.1%)`。
+- **双封装三构型静态 IR Drop & EM（OpenROAD PSM, `160 MHz TT act=0.12 = 1.052 W`, `0` 浮空条）**：
+  - **场景 A（Flip-Chip C4 80-Bump，基线 `m4/m5 1.6 µm @ 50 µm`）**：`VPWR` 平均 `11.3 mV` / 最坏 **`66.5 mV (3.70% VDD, PASS)`**、EM `13.9 mA`；`VGND` 最坏 **`51.1 mV (2.84% VDD, PASS)`**、EM `14.7 mA`。
+  - **场景 B1（Wire-Bond 22-Pad 外围供电，基线薄网格无环）**：`VPWR` 最坏 **`213.9 mV (11.88% VDD, FAIL)`**、EM `77.0 mA`；`VGND` 最坏 **`145.3 mV (8.07% VDD, FAIL)`**，定量证明薄网格不可直接用于纯打线封装。
+  - **场景 B2（Wire-Bond 22-Pad 外围供电，硬化 PDN：`4.0 µm` 外围环 + `m4 2.4 µm @ 25 µm` + `m5 4.8 µm @ 25 µm`）**：`VPWR` 骤降至平均 `26.5 mV` / 最坏 **`48.2 mV (2.68% VDD, PASS, -77.5%)`**、EM `51.2 mA`；`VGND` 降至最坏 **`44.5 mV (2.47% VDD, PASS, -69.3%)`**、`410k/414k` 电阻网络零浮空！
+- **双轨天线效应签核**：
+  - **轨道 1（全芯 246,494 线网 PDK 精确解析审计，[audit_grt_antennas.py](../../scripts/audit_grt_antennas.py)）**：按官方 `sky130_fd_sc_hs__nom.tlef` 厚度与 PWL 规则，无保护二极管下共有 **`4,149` 条风险线网（`1.683%`**，`met1 980 / met2 781 / met3 2,170 / met4 1,028 / met5 510`，峰值 `PAR 9,920`）；插入 **`4,149× sky130_fd_sc_hs__diode_2`**（仅占芯片面积 **`0.1383%`**）即可 **`100%` 清零违例**；
+  - **轨道 2（真实 Stage-5 DRT 原生 `check_antennas` + 二极管闭环实证）**：宽通道 12T `sky130_fd_sc_hs` `core_alu`（`432.0 × 199.8 µm`、`1,183` 条真实金属线网）Pass 1 详布 `0 DRV` 并检出 **`3` 处原生天线违例**（`a_i[5]` `met1 PAR 431.34*`、`pc_i[25]` `met3 PAR 800.69*`、`pc_i[4]` `met3 PAR 701.62*`）；经 OpenDB 精准插入 **`3× sky130_fd_sc_hs__diode_2`** 并二次详布后，达成 **原生 `check_antennas = 0`（`3 -> 0`）、DRT `DRV = 0`、Magic `drc(full) = 0`、Netgen LVS = `MATCH`**！

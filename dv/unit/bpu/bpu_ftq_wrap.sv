@@ -115,6 +115,10 @@ module bpu_ftq_wrap #(
     trap_flush.flush_pc    = trap_flush_pc_i;
   end
 
+  /* verilator lint_off UNUSED */
+  logic [3:0][31:0] bpu_mbist_rdata_unused;
+  /* verilator lint_on UNUSED */
+
   core_bpu #(
     .BPU_PROFILE (BPU_PROFILE),
     .RESET_PC    (RESET_PC)
@@ -134,7 +138,17 @@ module bpu_ftq_wrap #(
     .br_recover_ras_top_i (br_recover_ras_top),
     .br_recover_meta_i    (br_recover_meta),
     .trap_flush_i         (trap_flush),
-    .train_i              (train_pkt)
+    .train_i              (train_pkt),
+    .mbist_en_i           (1'b0),
+    .mbist_csb0_i         (1'b1),
+    .mbist_web0_i         (1'b1),
+    .mbist_wmask0_i       (4'b0),
+    .mbist_addr0_i        (8'b0),
+    .mbist_din0_i         (32'b0),
+    .mbist_csb1_i         (1'b1),
+    .mbist_addr1_i        (8'b0),
+    .mbist_rd_p1_i        (1'b0),
+    .mbist_rdata_o        (bpu_mbist_rdata_unused)
   );
 
   core_ftq #(
