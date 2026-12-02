@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/figures/byteshell_banner.svg" alt="ByteShell Lake (白蚬湖 · CoreKernel-O2) Gemini Neon Banner" width="100%"/>
+  <img src="docs/figures/byteshell_banner.svg" alt="ByteShell Lake Gemini Neon Banner" width="100%"/>
 </p>
 
 <p align="center">
@@ -10,21 +10,17 @@
   <img src="https://img.shields.io/badge/Linux%205.0-0.95s%20Silicon%20Boot%20%2F%208M%20RVFI%200%20Err-C84BFF.svg" alt="Linux 5.0"/>
 </p>
 
-# ByteShell Lake（白蚬湖 · `CoreKernel-O2` v1.2）
+# ByteShell Lake (`v1.2`)
 
-> **Named after Baixian Lake (白蚬湖, *"White Clam / White Shell Lake"*) in Suzhou Zhouzhuang, China.**  
-> Whereas **XiangShan (香山)** names its giant 64-bit out-of-order cores after vast northern lakes (*Yanqihu*, *Nanhu*, *Kunminghu*), **ByteShell Lake** takes its name from a petite Jiangnan freshwater-shell lake (**白蚬湖**) — a playful triple wordplay:
-> - **Byte** — compact, nimble **32-bit 2-Wide Out-of-Order** scale (`9.59 mm²` on open-source `SKY130A 130 nm`);
-> - **Shell (蚬)** — literally the tiny freshwater *clam shell* (*ByteClam / White-Shell*) cradling a real silicon pearl, echoing **`whitedeerpro-arch`** (*White Deer × White Shell*);
-> - **Shell (`/ #`)** — boots **OpenSBI v0.5 + real Linux 5.0.0 + BusyBox** straight to an interactive **`/ #` shell** in **`0.95 seconds`** of real silicon time (`148.76M cycles ÷ 156.94 MHz`).
+> *A nimble, byte-sized 32-bit Out-of-Order RISC-V core — compact as a freshwater shell, fast enough to boot real Linux 5.0 straight into `/ #` in **0.95 seconds** on `9.59 mm²` of open-source 130 nm silicon.*
 
-**ByteShell Lake** (codename `CoreKernel-O2`) is an original, MIT-licensed, 32-bit **2-Wide Out-of-Order (OoO) RISC-V Linux processor** (`RV32IMAC_Zicsr_Zifencei` + Priv v1.12 `M/S/U` + `Sv32`) written from scratch in SystemVerilog for **SkyWater SKY130A 130 nm ASIC** (`sky130_fd_sc_hs` 12-track + `8×` OpenRAM 1KB/2KB hard macros + custom NE `met5` emblem macro).
+**ByteShell Lake** is an original, MIT-licensed, 32-bit **2-Wide Out-of-Order (OoO) RISC-V Linux processor** (`RV32IMAC_Zicsr_Zifencei` + Priv v1.12 `M/S/U` + `Sv32`) written from scratch in SystemVerilog for **SkyWater SKY130A 130 nm ASIC** (`sky130_fd_sc_hs` 12-track + `8×` OpenRAM 1KB/2KB hard macros + custom NE `met5` emblem macro).
 
 ---
 
 ## v1.2 Verified Silicon & Verification Highlights
 
-| Dimension | Authoritative v1.2 (`sky130-o2` Route B Plan C) Metric | Evidence Ledger |
+| Dimension | Authoritative v1.2 (`SKY130A` Route B Plan C) Metric | Evidence Ledger |
 |---|---|---|
 | **ISA & Microarchitecture** | `RV32IMAC_Zicsr_Zifencei` + `M/S/U` + `Sv32`; 3-Stage Overriding BPU (`uBTB + FTB + 4×1KB TAGE-SC-L + ITTAGE + RAS`), `16-FTQ`, `4KB VIPT L1 I$/D$`, `2W Rename (4-Chkpt)`, `64-PRF`, `3×8 Split IQ`, `32-ROB`, `8-LQ/8-SQ`, `8I/16D-TLB` + Coherent PTW | [SPEC.md](docs/SPEC.md) · [MICROARCH_TOP_BREAKDOWN.md](docs/MICROARCH_TOP_BREAKDOWN.md) |
 | **Linux 5.0 Full Boot** | **`55,926,860` retired insns (`148.76M` cycles)** from BootROM (`0x0000_1000`) → OpenSBI v0.5 → Linux 5.0.0 → BusyBox `/ #` (**`0.948 s`** @ `156.94 MHz TT`) | [linux5_boot_console.log](results/catalog/linux5_boot_console.log) · [linux5_full_boot.json](results/catalog/linux5_full_boot.json) |
@@ -42,7 +38,7 @@
 
 ### 1. Plan C Full-Chip Real Silicon Layout (`245,925` StdCells · `9` Macros · `met1–met5`)
 <p align="center">
-  <img src="results/plots/sky130_v12_hs_plan_c_logo_layout.png" alt="ByteShell SKY130A 130nm Plan C 9-Macro Silicon Die Shot" width="88%"/>
+  <img src="results/plots/sky130_v12_hs_plan_c_logo_layout.png" alt="ByteShell Lake SKY130A 130nm Plan C 9-Macro Silicon Die Shot" width="88%"/>
 </p>
 
 ### 2. Clean 4-Level Architecture Schematics & Interactive Explorer
@@ -54,14 +50,14 @@ Open [docs/figures/corekernel_arch_interactive.html](docs/figures/corekernel_arc
 - **Dark Presentation Overview**: [arch_presentation_dark.svg](docs/figures/arch_presentation_dark.svg)
 
 <p align="center">
-  <img src="docs/figures/arch_l1_cpu_pipeline.svg" alt="ByteShell Level 1 2-Wide Out-of-Order Pipeline" width="96%"/>
+  <img src="docs/figures/arch_l1_cpu_pipeline.svg" alt="ByteShell Lake Level 1 2-Wide Out-of-Order Pipeline" width="96%"/>
 </p>
 
 ### 3. 139-Second Continuous-Clock 3D Real-Silicon OoO Execution Showcase Pipeline
 Reproducible Python renderer ([scripts/render_ooo_3d_video.py](scripts/render_ooo_3d_video.py)) + 1,000-cycle deterministic OoO trace & $C^1$ clock integrator ([scripts/ooo_trace_sim.py](scripts/ooo_trace_sim.py)) + synced felt-piano score synthesizer ([scripts/synth_video_audio.py](scripts/synth_video_audio.py)) — see [docs/video/corekernel_o2_storyboard.md](docs/video/corekernel_o2_storyboard.md):
 
 <p align="center">
-  <img src="results/plots/video_ooo_3d_preview_grid.png" alt="ByteShell 139s 3D Real-Silicon OoO Execution 12-Keyframe Preview" width="96%"/>
+  <img src="results/plots/video_ooo_3d_preview_grid.png" alt="ByteShell Lake 139s 3D Real-Silicon OoO Execution 12-Keyframe Preview" width="96%"/>
 </p>
 
 ---

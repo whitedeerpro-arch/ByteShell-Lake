@@ -71,12 +71,12 @@
 
   <!-- Right Title & Micro-Badges -->
   <g transform="translate(316, 0)">
-    <text x="0" y="74" font-family="DejaVu Sans, Noto Sans CJK SC, sans-serif" font-size="14" font-weight="700" fill="#00F0FF" letter-spacing="2.8">GEMINI NEON  ·  SUZHOU ZHOUZHUANG BAIXIAN LAKE  ·  白蚬湖</text>
-    <text x="0" y="136" font-family="DejaVu Sans, sans-serif" font-size="48" font-weight="800" fill="url(#titleGrad)" letter-spacing="1.0">ByteShell Lake</text>
-    <line x1="428" y1="98" x2="428" y2="140" stroke="#4D78B4" stroke-width="2" stroke-opacity="0.75"/>
-    <text x="446" y="130" font-family="DejaVu Sans Mono, monospace" font-size="21" font-weight="700" fill="#FFD430">CoreKernel-O2 v1.2</text>
+    <text x="0" y="74" font-family="DejaVu Sans, sans-serif" font-size="14" font-weight="700" fill="#00F0FF" letter-spacing="2.8">GEMINI NEON  ·  2-WIDE OUT-OF-ORDER RISC-V  ·  SKY130A 130 NM</text>
+    <text x="0" y="136" font-family="DejaVu Sans, sans-serif" font-size="52" font-weight="800" fill="url(#titleGrad)" letter-spacing="1.0">ByteShell Lake</text>
+    <line x1="462" y1="98" x2="462" y2="140" stroke="#4D78B4" stroke-width="2" stroke-opacity="0.75"/>
+    <text x="482" y="132" font-family="DejaVu Sans Mono, monospace" font-size="24" font-weight="700" fill="#FFD430">v1.2 · RV32IMAC</text>
 
-    <text x="0" y="178" font-family="DejaVu Sans, Noto Sans CJK SC, sans-serif" font-size="16" font-weight="500" fill="#D4E4F8">白蚬湖 (Byte-Sized White-Shell Lake) · 32-bit 2-Wide Out-of-Order RISC-V Linux CPU on SKY130A 130 nm</text>
+    <text x="0" y="178" font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="500" fill="#D4E4F8">A Compact 32-bit 2-Wide Out-of-Order RISC-V Linux Processor on Open-Source 130 nm Silicon</text>
     <line x1="0" y1="202" x2="846" y2="202" stroke="#3B6298" stroke-width="1" stroke-opacity="0.7"/>
 
     <!-- KPI Pill Row (perfectly centered text in every pill!) -->
