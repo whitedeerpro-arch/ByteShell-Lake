@@ -96,10 +96,12 @@ module core_dcache (
 );
 
   // --------------------------------------------------------------------------
-  // 1. Tag / Valid / Dirty / PLRU Storage
+  // 1. Tag / Valid / Dirty / PLRU Storage (1D 64-bit bitmaps -> zero sv2v shifters!)
   // --------------------------------------------------------------------------
-  logic [1:0]                    valid_q    [0:CORE_DCACHE_SETS-1];
-  logic [1:0]                    dirty_q    [0:CORE_DCACHE_SETS-1];
+  logic [CORE_DCACHE_SETS-1:0]   valid0_q;
+  logic [CORE_DCACHE_SETS-1:0]   valid1_q;
+  logic [CORE_DCACHE_SETS-1:0]   dirty0_q;
+  logic [CORE_DCACHE_SETS-1:0]   dirty1_q;
   logic [CORE_DCACHE_SETS-1:0]   plru_q;
 
   // Unreset tag arrays -> compact SKY130 dfxtp_2 cells
@@ -247,12 +249,13 @@ module core_dcache (
 
   assign wr_set     = wr_req_paddr_i[10:5];
   assign wr_tag     = wr_req_paddr_i[31:11];
-  // Share Port B tag/valid/dirty read mux with CLEAN_ALL (mutually exclusive states!)
-  assign p0_tag_set = (state_q == DC_CLEAN_SCAN) ? clean_cnt_q[6:1] : wr_set;
+  // Share Port B tag/valid/dirty read mux with CLEAN_ALL and DC_EVICT_RD0 (mutually exclusive!)
+  assign p0_tag_set = (state_q == DC_CLEAN_SCAN) ? clean_cnt_q[6:1] :
+                      (state_q == DC_EVICT_RD0)  ? wb_set_q         : wr_set;
   assign p0_tag0_rd = tag_way0_q[p0_tag_set];
   assign p0_tag1_rd = tag_way1_q[p0_tag_set];
-  assign p0_val_rd  = valid_q[p0_tag_set];
-  assign p0_drt_rd  = dirty_q[p0_tag_set];
+  assign p0_val_rd  = {valid1_q[p0_tag_set], valid0_q[p0_tag_set]};
+  assign p0_drt_rd  = {dirty1_q[p0_tag_set], dirty0_q[p0_tag_set]};
 
   assign wr_hit0    = p0_val_rd[0] && (p0_tag0_rd == wr_tag);
   assign wr_hit1    = p0_val_rd[1] && (p0_tag1_rd == wr_tag);
@@ -285,8 +288,8 @@ module core_dcache (
   assign s1_tag     = s1_paddr_q[31:11];
   assign s1_tag0_rd = tag_way0_q[s1_set];
   assign s1_tag1_rd = tag_way1_q[s1_set];
-  assign s1_val_rd  = valid_q[s1_set];
-  assign s1_drt_rd  = dirty_q[s1_set];
+  assign s1_val_rd  = {valid1_q[s1_set], valid0_q[s1_set]};
+  assign s1_drt_rd  = {dirty1_q[s1_set], dirty0_q[s1_set]};
 
   assign s1_hit0    = s1_val_rd[0] && (s1_tag0_rd == s1_tag);
   assign s1_hit1    = s1_val_rd[1] && (s1_tag1_rd == s1_tag);
@@ -419,9 +422,11 @@ module core_dcache (
   assign p0_wr_en_way0 = !p0_way0_csb && !p0_web;
   assign p0_wr_en_way1 = !p0_way1_csb && !p0_web;
 
-  // Stall Port 1 ONLY for 1 cycle on a partial-byte Store Commit write (avoids OpenRAM clash).
+  // Stall Port 1 ONLY for 1 cycle on a partial-byte Store Commit request (avoids OpenRAM clash).
+  // Decoupled from 64:1 wr_hit tag lookup so wr_hit never leaks onto rd_req_ready_o -> MemBlock/PTW!
   // Full-word writes (SW / Refill / AMO) NEVER stall Port 1: they gate csb1 & bypass externally!
-  assign rd_req_ready_o = !(wr_store_hit_fire && (wr_req_wmask_i != 4'hF));
+  assign rd_req_ready_o = !((state_q == DC_IDLE) && !clean_all_req_i &&
+                            wr_req_valid_i && !wr_req_is_amo_i && (wr_req_wmask_i != 4'hF));
   assign rd_fire        = rd_req_valid_i && rd_req_ready_o;
 
   assign s0_byp_way0 = rd_fire && p0_wr_en_way0 && (p0_addr == rd_req_paddr_i[10:2]);
@@ -518,7 +523,6 @@ module core_dcache (
   logic        alloc_plru;
   logic        alloc_vic_way;
   logic        alloc_vic_dirty;
-  logic [20:0] alloc_vic_tag;
 
   always_comb begin
     alloc_set  = wr_alloc_mshr ? wr_set    : s1_set;
@@ -536,11 +540,67 @@ module core_dcache (
     end
 
     alloc_vic_dirty = alloc_val[alloc_vic_way] && alloc_drt[alloc_vic_way];
-    if (wr_alloc_mshr) begin
-      alloc_vic_tag = alloc_vic_way ? p0_tag1_rd : p0_tag0_rd;
-    end else begin
-      alloc_vic_tag = alloc_vic_way ? s1_tag1_rd : s1_tag0_rd;
-    end
+  end
+
+  // Unified Port-0 Valid/Dirty/PLRU Write Port:
+  // dc_upd_set is 100% independent of wr_hit / s1_hit so the 6->64 set decode runs
+  // in parallel with the 21-bit tag compare (eliminates 6-level or4/or3 tree after wr_hit!).
+  logic [5:0] dc_upd_set;
+  logic       dc_upd_val0_we, dc_upd_val0_d;
+  logic       dc_upd_val1_we, dc_upd_val1_d;
+  logic       dc_upd_drt0_we, dc_upd_drt0_d;
+  logic       dc_upd_drt1_we, dc_upd_drt1_d;
+  logic       dc_upd_plru_we, dc_upd_plru_d;
+
+  always_comb begin
+    case (state_q)
+      DC_IDLE:       dc_upd_set = wr_req_valid_i ? wr_set : s1_set;
+      DC_AMO_WB:     dc_upd_set = amo_paddr_q[10:5];
+      DC_EVICT_SEND: dc_upd_set = wb_set_q;
+      default:       dc_upd_set = mshr_set_q;
+    endcase
+
+    dc_upd_val0_we = 1'b0; dc_upd_val0_d = 1'b0;
+    dc_upd_val1_we = 1'b0; dc_upd_val1_d = 1'b0;
+    dc_upd_drt0_we = 1'b0; dc_upd_drt0_d = 1'b0;
+    dc_upd_drt1_we = 1'b0; dc_upd_drt1_d = 1'b0;
+    dc_upd_plru_we = 1'b0; dc_upd_plru_d = 1'b0;
+
+    case (state_q)
+      DC_IDLE: begin
+        if (wr_store_hit_fire) begin
+          dc_upd_drt0_we = !wr_hit_way; dc_upd_drt0_d = 1'b1;
+          dc_upd_drt1_we =  wr_hit_way; dc_upd_drt1_d = 1'b1;
+          dc_upd_plru_we = 1'b1;        dc_upd_plru_d = ~wr_hit_way;
+        end else if (wr_alloc_mshr || s1_alloc_mshr) begin
+          dc_upd_val0_we = !alloc_vic_way; dc_upd_val0_d = 1'b0;
+          dc_upd_val1_we =  alloc_vic_way; dc_upd_val1_d = 1'b0;
+          dc_upd_drt0_we = !alloc_vic_way; dc_upd_drt0_d = 1'b0;
+          dc_upd_drt1_we =  alloc_vic_way; dc_upd_drt1_d = 1'b0;
+        end
+      end
+      DC_AMO_WB: begin
+        dc_upd_drt0_we = !amo_way_q; dc_upd_drt0_d = 1'b1;
+        dc_upd_drt1_we =  amo_way_q; dc_upd_drt1_d = 1'b1;
+        dc_upd_plru_we = 1'b1;       dc_upd_plru_d = ~amo_way_q;
+      end
+      DC_EVICT_SEND: begin
+        if (dmem_req_ready_i && (wb_beat_q == 2'd3) && wb_for_clean_q) begin
+          dc_upd_drt0_we = !wb_way_q; dc_upd_drt0_d = 1'b0;
+          dc_upd_drt1_we =  wb_way_q; dc_upd_drt1_d = 1'b0;
+        end
+      end
+      DC_REFILL_WAIT: begin
+        if (refill_hi_pend_q && refill_last_q && !refill_err_q) begin
+          dc_upd_val0_we = !mshr_way_q; dc_upd_val0_d = 1'b1;
+          dc_upd_val1_we =  mshr_way_q; dc_upd_val1_d = 1'b1;
+          dc_upd_drt0_we = !mshr_way_q; dc_upd_drt0_d = 1'b0;
+          dc_upd_drt1_we =  mshr_way_q; dc_upd_drt1_d = 1'b0;
+          dc_upd_plru_we = 1'b1;        dc_upd_plru_d = ~mshr_way_q;
+        end
+      end
+      default: ;
+    endcase
   end
 
   // --------------------------------------------------------------------------
@@ -598,15 +658,29 @@ module core_dcache (
       s2_fwd_mask_q     <= 4'd0;
       s2_fwd_data_q     <= 32'd0;
 
+      valid0_q          <= {CORE_DCACHE_SETS{1'b0}};
+      valid1_q          <= {CORE_DCACHE_SETS{1'b0}};
+      dirty0_q          <= {CORE_DCACHE_SETS{1'b0}};
+      dirty1_q          <= {CORE_DCACHE_SETS{1'b0}};
       plru_q            <= {CORE_DCACHE_SETS{1'b0}};
-      for (int i = 0; i < CORE_DCACHE_SETS; i = i + 1) begin
-        valid_q[i] <= 2'b00;
-        dirty_q[i] <= 2'b00;
-      end
     end else begin
       // 1-cycle completion pulses clear by default
       mshr_done_valid_q <= 1'b0;
       clean_all_done_q  <= 1'b0;
+
+      // Constant-index 1D bitmap updates for valid/dirty/plru (zero sv2v dynamic shifters!)
+      for (int i = 0; i < CORE_DCACHE_SETS; i = i + 1) begin
+        if (s1_active && s1_hit && (s1_set == i[5:0])) begin
+          plru_q[i] <= ~s1_hit_way;
+        end
+        if (dc_upd_set == i[5:0]) begin
+          if (dc_upd_val0_we) valid0_q[i] <= dc_upd_val0_d;
+          if (dc_upd_val1_we) valid1_q[i] <= dc_upd_val1_d;
+          if (dc_upd_drt0_we) dirty0_q[i] <= dc_upd_drt0_d;
+          if (dc_upd_drt1_we) dirty1_q[i] <= dc_upd_drt1_d;
+          if (dc_upd_plru_we) plru_q[i]   <= dc_upd_plru_d;
+        end
+      end
 
       // ----------------------------------------------------------------------
       // Port 1 Read Pipeline Advance (runs independently -> Hit-Under-Miss!)
@@ -633,10 +707,6 @@ module core_dcache (
         s2_byp_data_q   <= s1_byp_data_q;
         s2_fwd_mask_q   <= s1_fwd_hit ? p0_wmask : 4'b0000;
         s2_fwd_data_q   <= p0_din;
-
-        if (s1_hit) begin
-          plru_q[s1_set] <= ~s1_hit_way;
-        end
       end
 
       // ----------------------------------------------------------------------
@@ -649,8 +719,7 @@ module core_dcache (
             clean_cnt_q <= 7'd0;
             state_q     <= DC_CLEAN_SCAN;
           end else if (wr_store_hit_fire) begin
-            dirty_q[wr_set][wr_hit_way] <= 1'b1;
-            plru_q[wr_set]              <= ~wr_hit_way;
+            // dirty & plru updated via unified 1D bitmap loop above
           end else if (wr_amo_hit_fire) begin
             amo_paddr_q <= wr_req_paddr_i;
             amo_way_q   <= wr_hit_way;
@@ -658,15 +727,12 @@ module core_dcache (
             amo_rs2_q   <= wr_req_wdata_i;
             state_q     <= DC_AMO_CAP;
           end else if (wr_alloc_mshr || s1_alloc_mshr) begin
-            // Allocate 1-entry MSHR; immediately invalidate victim way so Port 1 never hits it
+            // Allocate 1-entry MSHR; immediately invalidate victim way via unified bitmap loop
             mshr_tag_q <= alloc_tag;
             mshr_set_q <= alloc_set;
             mshr_way_q <= alloc_vic_way;
-            valid_q[alloc_set][alloc_vic_way] <= 1'b0;
-            dirty_q[alloc_set][alloc_vic_way] <= 1'b0;
 
             if (alloc_vic_dirty) begin
-              wb_tag_q       <= alloc_vic_tag;
               wb_set_q       <= alloc_set;
               wb_way_q       <= alloc_vic_way;
               wb_beat_q      <= 2'd0;
@@ -685,16 +751,13 @@ module core_dcache (
         end
 
         DC_AMO_WB: begin
-          dirty_q[amo_paddr_q[10:5]][amo_way_q] <= 1'b1;
-          plru_q[amo_paddr_q[10:5]]             <= ~amo_way_q;
-          state_q                               <= DC_IDLE;
+          state_q <= DC_IDLE;
         end
 
         DC_CLEAN_SCAN: begin
           if (p0_val_rd[clean_cnt_q[0]] && p0_drt_rd[clean_cnt_q[0]]) begin
             wb_set_q       <= clean_cnt_q[6:1];
             wb_way_q       <= clean_cnt_q[0];
-            wb_tag_q       <= clean_cnt_q[0] ? p0_tag1_rd : p0_tag0_rd;
             wb_beat_q      <= 2'd0;
             wb_for_clean_q <= 1'b1;
             wb_hi_held_q   <= 1'b0;
@@ -708,7 +771,10 @@ module core_dcache (
         end
 
         DC_EVICT_RD0: begin
-          state_q <= DC_EVICT_RD1;
+          // Capture victim tag in DC_EVICT_RD0 (1 cycle after DC_IDLE/DC_CLEAN_SCAN ->
+          // cuts ~4.5ns alloc_vic_tag mux off DC_IDLE wr_hit -> wb_tag_q critical path!)
+          wb_tag_q <= wb_way_q ? p0_tag1_rd : p0_tag0_rd;
+          state_q  <= DC_EVICT_RD1;
         end
 
         DC_EVICT_RD1: begin
@@ -728,8 +794,7 @@ module core_dcache (
               wb_beat_q <= wb_beat_q + 2'd1;
               state_q   <= DC_EVICT_RD0;
             end else if (wb_for_clean_q) begin
-              dirty_q[wb_set_q][wb_way_q] <= 1'b0;
-              wb_for_clean_q              <= 1'b0;
+              wb_for_clean_q <= 1'b0;
               if (clean_cnt_q == 7'h7F) begin
                 clean_all_done_q <= 1'b1;
                 state_q          <= DC_IDLE;
@@ -767,11 +832,6 @@ module core_dcache (
           end else begin
             refill_hi_pend_q <= 1'b0;
             if (refill_last_q) begin
-              if (!refill_err_q) begin
-                valid_q[mshr_set_q][mshr_way_q] <= 1'b1;
-                dirty_q[mshr_set_q][mshr_way_q] <= 1'b0;
-                plru_q[mshr_set_q]              <= ~mshr_way_q;
-              end
               mshr_done_valid_q <= 1'b1;
               mshr_done_err_q   <= refill_err_q;
               mshr_done_line_q  <= {mshr_tag_q, mshr_set_q};

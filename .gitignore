@@ -27,6 +27,11 @@ sw/linux/images/
 
 # Heavy physical outputs (keep small summaries/JSON/PNG selectively)
 pnr/work/
+pnr/work_*/
+pnr/cache/
+lib/sky130_ck_hs/work/
+lib/sky130_ck_hs/gds/
+*.ext
 pnr/results/*.gds
 pnr/results/*.def
 pnr/results/*.odb

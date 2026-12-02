@@ -1,0 +1,403 @@
+{
+  "version": "v1.1",
+  "target": "core_cpu_asic_top",
+  "bpu_profile": 1,
+  "pdk": "sky130A (sky130_fd_sc_hd + sky130_ck_hs + sky130_sram_macros)",
+  "v1_0_flat_upgraded_reference": {
+    "stdcells": 257870,
+    "stdcell_area_mm2": 2.081,
+    "sram_macro_area_mm2": 1.901,
+    "tt_fmax_mhz": 60.1,
+    "tt_tns_ns": -103017.38,
+    "ss_fmax_mhz": 31.4,
+    "ff_fmax_mhz": 95.4,
+    "post_place_ss_fmax_mhz": 14.8,
+    "linux_1m_ipc": 0.6662
+  },
+  "v1_1_final_pass10": {
+    "synthesis": {
+      "stdcells": 306673,
+      "stdcell_area_mm2": 3.383,
+      "sram_2kb_macros": 4,
+      "sram_1kb_macros": 4,
+      "sram_macro_area_mm2": 1.901,
+      "total_active_area_mm2": 5.284,
+      "dfxtp_ff_count": 31535,
+      "dfrtp_ff_count": 7906,
+      "custom_cell_count": 18829,
+      "custom_cells": {
+        "sky130_ck_dfxtp_fast": 17918,
+        "sky130_ck_mux4_4": 636,
+        "sky130_ck_xor2_4": 275
+      },
+      "drc_excluded_cell_count": 0,
+      "buf_1_count": 0
+    },
+    "sta_post_synth_3corner": {
+      "tt_025C_1v80": {
+        "setup_wns_ns": -0.7802,
+        "setup_tns_ns": -130.1864,
+        "hold_wns_ns": 0.1542,
+        "hold_tns_ns": 0.0,
+        "fmax_mhz": 113.9,
+        "sram_derate": 1.0,
+        "sta_wall_s": 32.95
+      },
+      "ss_100C_1v60": {
+        "setup_wns_ns": -9.2398,
+        "setup_tns_ns": -138042.615,
+        "hold_wns_ns": 0.3384,
+        "hold_tns_ns": 0.0,
+        "fmax_mhz": 58.0,
+        "sram_derate": 1.85,
+        "sta_wall_s": 29.88
+      },
+      "ff_n40C_1v95": {
+        "setup_wns_ns": 2.3606,
+        "setup_tns_ns": 0.0,
+        "hold_wns_ns": 0.0545,
+        "hold_tns_ns": 0.0,
+        "fmax_mhz": 177.3,
+        "sram_derate": 0.65,
+        "sta_wall_s": 33.74
+      }
+    },
+    "speedups": {
+      "vs_v1_0_hier_hd_tt_x": 2.51,
+      "vs_v1_0_hier_hd_ss_x": 2.56,
+      "vs_v1_0_hier_hd_ff_x": 2.35,
+      "vs_v1_0_flat_upgraded_tt_x": 1.9,
+      "vs_v1_0_flat_upgraded_ss_x": 1.85,
+      "vs_v1_0_flat_upgraded_ff_x": 1.86,
+      "tt_tns_reduction_vs_v1_0_flat_x": 791.3
+    },
+    "hierarchical_full_chip_placement": {
+      "die_w_um": 3600.0,
+      "die_h_um": 2850.0,
+      "die_area_mm2": 10.26,
+      "active_area_mm2": 5.284,
+      "utilization_pct": 54.0,
+      "placed_active_stdcells": 306673,
+      "tap_decap_cells": 111798,
+      "openram_macros": 8,
+      "hierarchy_tagged_pct": 99.99,
+      "subsystem_cell_counts": {
+        "fe_bpu_ftq": 108672,
+        "fe_ifu_icache_ibuf": 26461,
+        "midend_dec_ren_rob": 44008,
+        "backend_iq_prf_ex": 68477,
+        "memblock_lsu_tlb_dcache": 59032,
+        "top_glue": 23
+      },
+      "post_place_ss_wns_ns": -24.8439,
+      "post_place_ss_fmax_mhz": 30.4,
+      "post_place_ff_hold_wns_ns": 0.0348,
+      "post_place_ss_speedup_vs_v1_0_x": 2.05,
+      "layout_png": "results/plots/sky130_cpu_full_layout.png"
+    },
+    "verification": {
+      "verilator_wall_lint": "PASS (0 warnings)",
+      "vcs_4state_xprop": {
+        "iss_smoke": {
+          "cycles": 563,
+          "retired": 124,
+          "x_errs": 0,
+          "pass": true
+        },
+        "priv_sv32_test": {
+          "cycles": 2261,
+          "retired": 373,
+          "x_errs": 0,
+          "pass": true
+        },
+        "ooo_stress": {
+          "cycles": 23849,
+          "retired": 19226,
+          "x_errs": 0,
+          "pass": true
+        }
+      },
+      "rvfi_lockstep_difftest": {
+        "iss_smoke": {
+          "cycles": 563,
+          "retired": 124,
+          "diff_err": 0,
+          "pass": true
+        },
+        "priv_sv32_test": {
+          "cycles": 2261,
+          "retired": 373,
+          "diff_err": 0,
+          "pass": true
+        },
+        "ooo_stress": {
+          "cycles": 23849,
+          "retired": 19226,
+          "ipc": 0.8062,
+          "diff_err": 0,
+          "pass": true
+        },
+        "linux_5_0_1m": {
+          "elf": "sw/linux/images/rv32ima_linux_busybox.elf",
+          "pass": true,
+          "cycles": 1790948,
+          "retired": 1000001,
+          "ipc": 0.558364,
+          "dual_commit_cycs": 325125,
+          "branches": 188728,
+          "mispreds": 10726,
+          "br_accuracy_pct": 94.3167,
+          "mpki": 10.726,
+          "s2_overrides": 0,
+          "s3_overrides": 7574,
+          "ifu_redirs": 6414,
+          "ptw_busy_cycs": 88,
+          "ic_misses": 10204,
+          "dc_misses": 27441,
+          "shell_reached": false,
+          "diff_mismatches": 0
+        }
+      },
+      "net_throughput_gain_linux_1m_vs_v1_0_flat_pct": 58.8,
+      "net_throughput_gain_linux_1m_vs_v1_0_hier_pct": 110.3
+    },
+    "mixed_cell_physical_signoff": {
+      "core_alu_hd_plus_ck_hs": {
+        "custom_cells": {
+          "sky130_ck_mux4_4": 16,
+          "sky130_ck_xor2_4": 15
+        },
+        "active_cells_post_pnr": 1221,
+        "routed_wire_segments": 13626,
+        "die_um": [
+          185.105,
+          185.105
+        ],
+        "post_grt_ss_fmax_mhz": 129.0,
+        "post_drt_rcx_ss_fmax_mhz": 59.7,
+        "post_drt_ff_hold_wns_ns": 0.603,
+        "openroad_drt_drvs": 0,
+        "magic_drc_full": 0,
+        "netgen_lvs": "MATCH",
+        "hardened_macro_readback_ok": true,
+        "layout_png": "results/plots/sky130_inc_core_alu_layout.png"
+      },
+      "core_mdu_hd_plus_ck_hs_grt": {
+        "custom_cells": {
+          "sky130_ck_dfxtp_fast": 412,
+          "sky130_ck_xor2_4": 63
+        },
+        "post_cts_ss_fmax_mhz": 63.2,
+        "post_grt_ss_fmax_mhz": 60.7,
+        "post_grt_ff_hold_wns_ns": 0.0564,
+        "vs_v1_0_post_grt_ss_speedup_pct": 27.5
+      }
+    }
+  },
+  "progression": [
+    {
+      "stage": "v1.0_hier_hd_only",
+      "target_period_ns": 10.0,
+      "stdcells": 307093,
+      "stdcell_area_mm2": 2.524,
+      "custom_ck_cells": 0,
+      "tt_fmax_mhz": 45.4,
+      "tt_wns_ns": -12.0024,
+      "tt_tns_ns": -63975.7291,
+      "ss_fmax_mhz": 22.7,
+      "ss_wns_ns": -33.9978,
+      "ff_fmax_mhz": 75.3,
+      "ff_wns_ns": -3.2718,
+      "ff_tns_ns": -754.4789,
+      "hold_3corner_met": true,
+      "note": "v1.0 RTL hierarchical parallel synth (sky130_fd_sc_hd only; flat upgraded baseline was TT 60.1 / SS 31.4 / FF 95.4 MHz)"
+    },
+    {
+      "stage": "C1_custom_cells_only",
+      "target_period_ns": 8.0,
+      "stdcells": 306054,
+      "stdcell_area_mm2": 2.833,
+      "custom_ck_cells": 6893,
+      "tt_fmax_mhz": 45.6,
+      "tt_wns_ns": -13.9263,
+      "tt_tns_ns": -122718.2254,
+      "ss_fmax_mhz": 23.0,
+      "ss_wns_ns": -35.4013,
+      "ff_fmax_mhz": 75.6,
+      "ff_wns_ns": -5.22,
+      "ff_tns_ns": -11101.2926,
+      "hold_3corner_met": true,
+      "note": "sky130_ck_hs alone without RTL pipeline fixes"
+    },
+    {
+      "stage": "Pass1_prefix_rf_ex2_bpu",
+      "target_period_ns": 8.0,
+      "stdcells": 309252,
+      "stdcell_area_mm2": 2.89,
+      "custom_ck_cells": 7524,
+      "tt_fmax_mhz": 71.0,
+      "tt_wns_ns": -6.0776,
+      "tt_tns_ns": -69223.9647,
+      "ss_fmax_mhz": 36.7,
+      "ss_wns_ns": -19.2437,
+      "ff_fmax_mhz": 107.7,
+      "ff_wns_ns": -1.2856,
+      "ff_tns_ns": -324.9597,
+      "hold_3corner_met": true,
+      "note": "Kogge-Stone core_prefix_adder, RF FTQ pre-read, Slot-2 EX2 latch, BPU br_rec_pend_q"
+    },
+    {
+      "stage": "Pass2_stlf_ftq_flush",
+      "target_period_ns": 8.0,
+      "stdcells": 309420,
+      "stdcell_area_mm2": 2.891,
+      "custom_ck_cells": 7522,
+      "tt_fmax_mhz": 80.3,
+      "tt_wns_ns": -4.4576,
+      "tt_tns_ns": -57668.6632,
+      "ss_fmax_mhz": 41.5,
+      "ss_wns_ns": -16.1156,
+      "ff_fmax_mhz": 128.0,
+      "ff_wns_ns": 0.187,
+      "ff_tns_ns": 0.0,
+      "hold_3corner_met": true,
+      "note": "Registered stlf_wb_q, FTQ/IFU ext_flush decouple"
+    },
+    {
+      "stage": "Pass3_iq_wkp_mdu",
+      "target_period_ns": 8.0,
+      "stdcells": 310124,
+      "stdcell_area_mm2": 2.888,
+      "custom_ck_cells": 7541,
+      "tt_fmax_mhz": 81.9,
+      "tt_wns_ns": -4.2044,
+      "tt_tns_ns": -57814.7281,
+      "ss_fmax_mhz": 41.1,
+      "ss_wns_ns": -16.3029,
+      "ff_fmax_mhz": 129.1,
+      "ff_wns_ns": 0.2533,
+      "ff_tns_ns": 0.0,
+      "hold_3corner_met": true,
+      "note": "IQ do_issue output kill gate, registered mem_wkp_valid_q, MDU/RF wakeup decouple"
+    },
+    {
+      "stage": "Pass4_br_redir_q_mem",
+      "target_period_ns": 8.0,
+      "stdcells": 310705,
+      "stdcell_area_mm2": 2.97,
+      "custom_ck_cells": 9294,
+      "tt_fmax_mhz": 78.6,
+      "tt_wns_ns": -4.7291,
+      "tt_tns_ns": -60679.4946,
+      "ss_fmax_mhz": 42.1,
+      "ss_wns_ns": -15.7478,
+      "ff_fmax_mhz": 120.4,
+      "ff_wns_ns": -0.309,
+      "ff_tns_ns": -3.0224,
+      "hold_3corner_met": true,
+      "note": "Registered br_redir_q + ex0_killed + ROB h0/h1_br_pend, Rename busy_live_disp, MemBlock +1-1=0, D$ rd_req_ready decouple"
+    },
+    {
+      "stage": "Pass5_irq_trap_sq_buf",
+      "target_period_ns": 8.0,
+      "stdcells": 312024,
+      "stdcell_area_mm2": 2.972,
+      "custom_ck_cells": 9231,
+      "tt_fmax_mhz": 83.5,
+      "tt_wns_ns": -3.9793,
+      "tt_tns_ns": -38318.1588,
+      "ss_fmax_mhz": 43.5,
+      "ss_wns_ns": -14.9859,
+      "ff_fmax_mhz": 133.7,
+      "ff_wns_ns": 0.5211,
+      "ff_tns_ns": 0.0,
+      "hold_3corner_met": true,
+      "note": "Registered irq_pending_q, trap_flush_q, BPU trap/ifu_rec_pend_q, MemBlock sq_hd_buf_q, D$ wb_tag_q"
+    },
+    {
+      "stage": "Pass6_ifu_ptw_dtlb_rob",
+      "target_period_ns": 8.0,
+      "stdcells": 312313,
+      "stdcell_area_mm2": 2.975,
+      "custom_ck_cells": 9293,
+      "tt_fmax_mhz": 83.5,
+      "tt_wns_ns": -3.9793,
+      "tt_tns_ns": -34805.1845,
+      "ss_fmax_mhz": 43.5,
+      "ss_wns_ns": -14.9804,
+      "ff_fmax_mhz": 133.7,
+      "ff_wns_ns": 0.5211,
+      "ff_tns_ns": 0.0,
+      "hold_3corner_met": true,
+      "note": "Registered ifu_redir_q, FTQ 5b ifu_ovr_hazard, PTW rsp decouple, M1 dTLB split, ROB parallel 31b prefix adders"
+    },
+    {
+      "stage": "Pass7_ftb_tage_ifu_zero_ipc",
+      "target_period_ns": 8.0,
+      "stdcells": 311896,
+      "stdcell_area_mm2": 2.979,
+      "custom_ck_cells": 9285,
+      "tt_fmax_mhz": 85.8,
+      "tt_wns_ns": -3.6574,
+      "tt_tns_ns": -33650.6865,
+      "ss_fmax_mhz": 44.6,
+      "ss_wns_ns": -14.4403,
+      "ff_fmax_mhz": 133.6,
+      "ff_wns_ns": 0.5122,
+      "ff_tns_ns": 0.0,
+      "hold_3corner_met": true,
+      "note": "Zero-IPC-cost: FTB S1->S2, TAGE tbl_valid deferred to S2, IFU 3b unc_pa_w1_q"
+    },
+    {
+      "stage": "Pass8_ftq_train_bpu_s3",
+      "target_period_ns": 8.0,
+      "stdcells": 308823,
+      "stdcell_area_mm2": 3.392,
+      "custom_ck_cells": 18877,
+      "tt_fmax_mhz": 104.3,
+      "tt_wns_ns": -1.5865,
+      "tt_tns_ns": -1596.5028,
+      "ss_fmax_mhz": 54.9,
+      "ss_wns_ns": -10.2188,
+      "ff_fmax_mhz": 164.9,
+      "ff_wns_ns": 1.9355,
+      "ff_tns_ns": 0.0,
+      "hold_3corner_met": true,
+      "note": "Eliminate FTQ 0-cyc train_o bypass; S1 TAGE tag pre-compute; merge BPU S2 override into S3"
+    },
+    {
+      "stage": "Pass9_rob_dcache_sc_mem",
+      "target_period_ns": 8.0,
+      "stdcells": 306602,
+      "stdcell_area_mm2": 3.382,
+      "custom_ck_cells": 18829,
+      "tt_fmax_mhz": 109.4,
+      "tt_wns_ns": -1.1402,
+      "tt_tns_ns": -1976.255,
+      "ss_fmax_mhz": 57.7,
+      "ss_wns_ns": -9.3206,
+      "ff_fmax_mhz": 169.8,
+      "ff_wns_ns": 2.1124,
+      "ff_tns_ns": 0.0,
+      "hold_3corner_met": true,
+      "note": "Zero-IPC-cost: ROB rob_free_cnt_q/h0_ftq_idx_q/pc_h0+2 reuse; D$ 1D bitmaps + wr_hit-free dc_upd_set; SC S2 pre-sum + zero-adder abs; MemBlock mem_wb_o decouple"
+    },
+    {
+      "stage": "Pass10_ftq_s3_live_final",
+      "target_period_ns": 8.0,
+      "stdcells": 306673,
+      "stdcell_area_mm2": 3.383,
+      "custom_ck_cells": 18829,
+      "tt_fmax_mhz": 113.9,
+      "tt_wns_ns": -0.7802,
+      "tt_tns_ns": -130.1864,
+      "ss_fmax_mhz": 58.0,
+      "ss_wns_ns": -9.2398,
+      "ff_fmax_mhz": 177.3,
+      "ff_wns_ns": 2.3606,
+      "ff_tns_ns": 0.0,
+      "hold_3corner_met": true,
+      "note": "Zero-IPC-cost: FTQ s3_live/s2_live use registered comm_ptr_q (v1.1 RTL freeze)"
+    }
+  ]
+}

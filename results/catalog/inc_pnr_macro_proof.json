@@ -1,0 +1,155 @@
+{
+  "target": "core_alu",
+  "target_period_ns": 10.0,
+  "utilization_target_pct": 32.0,
+  "threads": 4,
+  "pdk": "sky130A (sky130_fd_sc_hd)",
+  "synthesis": {
+    "top_module": "core_alu",
+    "hier_netlist": "pnr/work_inc/core_alu/core_alu_hier_synth.v",
+    "module_count": 1,
+    "elaborated_rtl_module_instances": 1,
+    "cache_hits": 0,
+    "cache_misses": 1,
+    "cache_hit_ratio": 0.0,
+    "pruned_dead_outputs": {},
+    "abc_script": "+strash;&get,-n;&b;&dch,-f;&nf,{D};&put;buffer,-c;upsize,{D};dnsize,{D};stime,-p",
+    "abc_banned_weak_bufs": [
+      "sky130_fd_sc_hd__buf_1",
+      "sky130_fd_sc_hd__inv_1"
+    ],
+    "synth_stdcell_instances": 1431,
+    "synth_stdcell_area_um2": 8154.07,
+    "sram_2kb_macros": 0,
+    "sram_1kb_macros": 0,
+    "sram_macro_area_um2": 0.0,
+    "dfxtp_ff_count": 0,
+    "dfrtp_ff_count": 0,
+    "buf_1_count": 0,
+    "drc_excluded_cell_count": 0,
+    "zero_drive_cell_count": 0,
+    "timing_breakdown_s": {
+      "sv2v_s": 0.05,
+      "yosys_hier_elab_s": 0.01,
+      "partition_hash_s": 0.0,
+      "parallel_mod_synth_s": 1.33,
+      "assemble_netlist_s": 0.0,
+      "total_synth_wall_s": 1.55
+    },
+    "slowest_modules": [
+      {
+        "module": "core_alu",
+        "wall_s": 1.32,
+        "cells": 1431,
+        "area_um2": 8154.07
+      }
+    ]
+  },
+  "full_5stage_run": {
+    "wall_s": 248.06,
+    "target": "core_alu",
+    "from_stage": "fp",
+    "to_stage": "drt",
+    "incremental_place": false,
+    "threads": 4,
+    "has_clock": false,
+    "stage_timings_s": {
+      "fp_s": 0.91,
+      "place_s": 2.0,
+      "cts_s": 1.06,
+      "grt_s": 1.2,
+      "drt_s": 224.45
+    },
+    "checkpoints": {
+      "fp": "pnr/work_inc/core_alu/01_fp_pdn.odb",
+      "place": "pnr/work_inc/core_alu/02_placed.odb",
+      "cts": "pnr/work_inc/core_alu/03_cts.odb",
+      "grt": "pnr/work_inc/core_alu/04_grt.odb",
+      "drt": "pnr/work_inc/core_alu/05_drt.odb"
+    },
+    "checkpoints_exist": {
+      "fp": true,
+      "place": true,
+      "cts": true,
+      "grt": true,
+      "drt": true
+    },
+    "die_w_um": 189.63,
+    "die_h_um": 189.63,
+    "die_area_um2": 35959.54,
+    "die_area_mm2": 0.03596,
+    "design_area_um2": 12732.0,
+    "utilization_pct": 51.0,
+    "post_drt_ss_wns_ns": -4.3524,
+    "post_drt_ss_tns_ns": -55.9405,
+    "post_drt_ss_fmax_mhz": 69.7,
+    "post_drt_ff_hold_wns_ns": 0.3956,
+    "openroad_drt_drvs": 0,
+    "macros_placed": [],
+    "hardened_macro_export": {
+      "lef_path": "pnr/work_inc/core_alu/core_alu.lef",
+      "lib_path": "pnr/work_inc/core_alu/core_alu_ss.lib",
+      "pins": 132,
+      "timing_arcs": 32,
+      "method": "opensta_extracted_nldm_liberty_fallback",
+      "openroad_readback_ok": true,
+      "lef_exists": true,
+      "lef_bytes": 44355,
+      "lib_exists": true,
+      "lib_bytes": 28532,
+      "validation_wall_s": 0.15
+    },
+    "layout_png": "results/plots/sky130_inc_core_alu_layout.png",
+    "signoff": {
+      "magic_drc_total": 0,
+      "lvs_status": "MATCH",
+      "gds_exists": true,
+      "gds_bytes": 5190784,
+      "magic_drc_wall_s": 10.4,
+      "magic_ext_wall_s": 4.42,
+      "netgen_lvs_wall_s": 1.13
+    },
+    "total_pnr_wall_s": 229.62
+  },
+  "resume_cts_to_drt_proof": {
+    "command_stages": "cts -> drt (resumed from 02_placed.odb)",
+    "wall_s": 238.29,
+    "prior_checkpoints_untouched": true,
+    "stage_timings_s": {
+      "cts_s": 1.07,
+      "grt_s": 1.19,
+      "drt_s": 218.64
+    },
+    "openroad_drt_drvs": 0,
+    "hardened_macro_export": {
+      "lef_path": "pnr/work_inc/core_alu/core_alu.lef",
+      "lib_path": "pnr/work_inc/core_alu/core_alu_ss.lib",
+      "pins": 132,
+      "timing_arcs": 32,
+      "method": "opensta_extracted_nldm_liberty_fallback",
+      "openroad_readback_ok": true,
+      "lef_exists": true,
+      "lef_bytes": 44355,
+      "lib_exists": true,
+      "lib_bytes": 28532,
+      "validation_wall_s": 0.16
+    },
+    "signoff": {
+      "magic_drc_total": 0,
+      "lvs_status": "MATCH",
+      "gds_exists": true,
+      "gds_bytes": 5190784,
+      "magic_drc_wall_s": 10.71,
+      "magic_ext_wall_s": 4.57,
+      "netgen_lvs_wall_s": 1.21
+    }
+  },
+  "incremental_place_proof": {
+    "command_stages": "place -> place (--incremental-place on 02_placed.odb)",
+    "wall_s": 2.23,
+    "stage_timings_s": {
+      "place_s": 1.86
+    },
+    "passed": true
+  }
+}

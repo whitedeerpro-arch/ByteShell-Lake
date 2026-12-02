@@ -301,14 +301,19 @@ module core_bpu_tage_scl #(
           s2_sram_dout_q[gt] <= sram_dout1[gt];
         end
 
+        // Defer 128:1 tbl_valid_q mux to stage 2 (from registered p1_rd_idx_q):
+        // zero extra cycles, zero IPC impact, cuts 4.55ns 3x-mux4_2 chain off sram_rd_idx!
+        logic [6:0] p1_rd_idx_q;
         always_ff @(posedge clk_i or negedge rst_ni) begin
           if (!rst_ni) begin
             tbl_valid_q        <= '0;
             p1_valid_q[gt]     <= 1'b0;
+            p1_rd_idx_q        <= 7'd0;
             s2_row_valid_q[gt] <= 1'b0;
           end else begin
-            p1_valid_q[gt]     <= sram_rd_en_i && !sram_p1_coll[gt] && tbl_valid_q[rd_idx_t];
-            s2_row_valid_q[gt] <= p1_valid_q[gt];
+            p1_valid_q[gt]     <= sram_rd_en_i && !sram_p1_coll[gt];
+            p1_rd_idx_q        <= rd_idx_t;
+            s2_row_valid_q[gt] <= p1_valid_q[gt] && tbl_valid_q[p1_rd_idx_q];
             if (p0_set_valid[gt]) begin
               tbl_valid_q[tr_idx_t] <= 1'b1;
             end
@@ -605,14 +610,17 @@ module core_bpu_tage_scl #(
         end
       end
 
-      // s3 pipeline registers for SC
+      // s3 pipeline registers for SC (pre-sum g1+g2 in s2 from 0.0ns PC/GHR -> cuts 2 carry chains in s3!)
       logic              s3_sc_en_q;
       logic              s3_loop_use_q;
       logic              s3_tage_pred_q;
       logic signed [5:0] s3_sc_b_q;
-      logic signed [5:0] s3_sc_g1_q;
-      logic signed [5:0] s3_sc_g2_q;
+      logic signed [6:0] s3_sc_g12_q;
       logic signed [6:0] s3_tage_w_q;
+
+      logic signed [6:0] s2_sc_g12;
+      assign s2_sc_g12 = {sc_g1_q[s2_sc_g1_idx][5], sc_g1_q[s2_sc_g1_idx]} +
+                         {sc_g2_q[s2_sc_g2_idx][5], sc_g2_q[s2_sc_g2_idx]};
 
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
@@ -620,8 +628,7 @@ module core_bpu_tage_scl #(
           s3_loop_use_q  <= 1'b0;
           s3_tage_pred_q <= 1'b0;
           s3_sc_b_q      <= 6'sd0;
-          s3_sc_g1_q     <= 6'sd0;
-          s3_sc_g2_q     <= 6'sd0;
+          s3_sc_g12_q    <= 7'sd0;
           s3_tage_w_q    <= 7'sd0;
         end else if (s3_flush_i) begin
           s3_sc_en_q <= 1'b0;
@@ -630,30 +637,32 @@ module core_bpu_tage_scl #(
           s3_loop_use_q  <= s2_loop_use_o;
           s3_tage_pred_q <= s2_tage_pred_o;
           s3_sc_b_q      <= sc_bias_q[s2_sc_b_idx];
-          s3_sc_g1_q     <= sc_g1_q[s2_sc_g1_idx];
-          s3_sc_g2_q     <= sc_g2_q[s2_sc_g2_idx];
+          s3_sc_g12_q    <= s2_sc_g12;
           s3_tage_w_q    <= s2_tage_w;
         end else begin
           s3_sc_en_q <= 1'b0;
         end
       end
 
-      // s3 combinational GEHL 4-input 9-bit signed sum + threshold compare
+      // s3 combinational GEHL 3-input 9-bit signed sum + zero-adder abs threshold compare:
+      // for negative x, abs(x) = (~x[7:0])+1 >= T  <==>  ~x[7:0] >= (T - 1) (exact for all T >= 1!)
       logic signed [8:0] s3_sc_sum;
-      logic [7:0]        s3_sc_abs;
+      logic [7:0]        s3_sc_thresh_m1;
+      logic              s3_sc_ge_thresh;
       logic              s3_sc_dir;
 
       always_comb begin
-        s3_sc_sum = {{3{s3_sc_b_q[5]}}, s3_sc_b_q} +
-                    {{3{s3_sc_g1_q[5]}}, s3_sc_g1_q} +
-                    {{3{s3_sc_g2_q[5]}}, s3_sc_g2_q} +
-                    {{2{s3_tage_w_q[6]}}, s3_tage_w_q};
-        s3_sc_dir        = ~s3_sc_sum[8];
-        s3_sc_abs        = s3_sc_sum[8] ? (~s3_sc_sum[7:0] + 8'd1) : s3_sc_sum[7:0];
+        s3_sc_sum       = {{3{s3_sc_b_q[5]}}, s3_sc_b_q} +
+                          {{2{s3_sc_g12_q[6]}}, s3_sc_g12_q} +
+                          {{2{s3_tage_w_q[6]}}, s3_tage_w_q};
+        s3_sc_dir       = ~s3_sc_sum[8];
+        s3_sc_thresh_m1 = sc_thresh_q - 8'd1;
+        s3_sc_ge_thresh = s3_sc_sum[8] ? (~s3_sc_sum[7:0] >= s3_sc_thresh_m1) :
+                                         ( s3_sc_sum[7:0] >= sc_thresh_q);
         s3_sc_pred_o     = s3_sc_dir;
-        s3_sc_low_conf_o = (s3_sc_abs < sc_thresh_q);
+        s3_sc_low_conf_o = !s3_sc_ge_thresh;
         s3_sc_used_o     = s3_sc_en_q && !s3_loop_use_q &&
-                           (s3_sc_dir != s3_tage_pred_q) && (s3_sc_abs >= sc_thresh_q);
+                           (s3_sc_dir != s3_tage_pred_q) && s3_sc_ge_thresh;
         s3_sc_flip_o     = s3_sc_used_o;
       end
 

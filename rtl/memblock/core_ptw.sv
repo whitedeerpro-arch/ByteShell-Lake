@@ -143,9 +143,11 @@ module core_ptw (
                            !kill_i && !killed_q && !sfence_i && !walk_stale_q;
   assign mem_req_paddr_o = pte_paddr;
 
+  // Decouple rsp_o.valid from combinational kill_i (severs u_ifu->ptw_kill->rsp_o->u_ifu loop;
+  // iTLB direct-hit checks VPN match and LQ/SQ/AE already guard/squash killed entries!)
   always_comb begin
     rsp_o       = rsp_q;
-    rsp_o.valid = rsp_q.valid && !kill_i && !sfence_i;
+    rsp_o.valid = rsp_q.valid && !sfence_i;
   end
 
   assign rsp_asid_o    = rsp_asid_q;

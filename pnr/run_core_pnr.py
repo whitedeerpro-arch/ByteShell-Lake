@@ -92,6 +92,7 @@ RTL_CPU_ASIC = [
     "rtl/common/core_skid_buf.sv",
     "rtl/common/core_sync_fifo.sv",
     "rtl/common/core_age_select.sv",
+    "rtl/common/core_prefix_adder.sv",
     "rtl/sram/core_sram_1rw1r_wrap.sv",
     "rtl/frontend/core_bpu_ubtb.sv",
     "rtl/frontend/core_bpu_ras.sv",
@@ -123,6 +124,7 @@ RTL_CPU_ASIC = [
 
 RTL_MIDEND_BACKEND = [
     "rtl/common/core_age_select.sv",
+    "rtl/common/core_prefix_adder.sv",
     "rtl/midend/core_rvc_decomp.sv",
     "rtl/midend/core_decode.sv",
     "rtl/midend/core_rename.sv",
@@ -142,6 +144,7 @@ RTL_ICACHE = [
 ]
 
 RTL_EXEC_SLICE = [
+    "rtl/common/core_prefix_adder.sv",
     "rtl/backend/core_alu.sv",
     "rtl/backend/core_bru.sv",
     "rtl/backend/core_mdu.sv",

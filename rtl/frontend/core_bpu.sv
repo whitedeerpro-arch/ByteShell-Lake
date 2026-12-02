@@ -309,24 +309,50 @@ module core_bpu #(
   logic [CORE_PHR_W-1:0] s2_pre_phr_q;
   fh_bundle_t            s2_pre_fh_q;
   logic [4:0]            s2_pre_br_cnt_q;
+  logic [3:0][9:0]       s2_tage_tag_q;
 
   logic                  s3_valid_q;
+  logic                  s3_s2_diff_q;
   bpu_pred_t             s3_s2_pred_q;
   logic [CORE_GHR_W-1:0] s3_pre_ghr_q;
   logic [CORE_PHR_W-1:0] s3_pre_phr_q;
   fh_bundle_t            s3_pre_fh_q;
   logic [4:0]            s3_pre_br_cnt_q;
 
-  // External redirect arbitration
-  logic do_trap_flush;
+  // External redirect arbitration (1-cycle pipelined recovery for trap_flush, EX0 br_redir,
+  // and F2 ifu_redir severs all external redirect PCs from pc_next -> sram_rd_idx -> u_tage_scl!)
+  logic do_trap_raw;
+  logic do_trap_rec;
+  logic do_br_redir_raw;
   logic do_br_redir;
-  logic do_ifu_redir;
+  logic do_ifu_raw;
+  logic do_ifu_rec;
   logic ext_redir;
 
-  assign do_trap_flush = trap_flush_i.flush_valid;
-  assign do_br_redir   = !do_trap_flush && br_redir_i.valid && br_redir_i.mispred;
-  assign do_ifu_redir  = !do_trap_flush && !do_br_redir && ifu_redir_valid_i;
-  assign ext_redir     = do_trap_flush || do_br_redir || do_ifu_redir;
+  logic                  trap_rec_pend_q;
+  logic                  br_rec_pend_q;
+  logic                  ifu_rec_pend_q;
+  logic [30:0]           rec_pc_q;
+  logic [30:0]           br_rec_tgt_hw_q;
+  logic                  br_rec_taken_q;
+  logic [2:0]            br_rec_cfi_type_q;
+  logic [34:0]           br_rec_meta_hist_q; // {br_cnt[4:0], phr[14:0], ghr[14:0]}
+  logic [CORE_RAS_W-1:0] br_rec_ras_tos_q;
+  logic [30:0]           br_rec_ras_top_q;
+  logic [CORE_GHR_W-1:0] br_rec_arch_ghr_q;
+  logic [CORE_PHR_W-1:0] br_rec_arch_phr_q;
+  logic [4:0]            br_rec_arch_cnt_q;
+
+  assign do_trap_raw     = trap_flush_i.flush_valid;
+  assign do_br_redir_raw = !do_trap_raw && br_redir_i.valid && br_redir_i.mispred;
+  assign do_ifu_raw      = !do_trap_raw && !do_br_redir_raw && !trap_rec_pend_q &&
+                           !br_rec_pend_q && ifu_redir_valid_i;
+  assign do_trap_rec     = !do_trap_raw && trap_rec_pend_q;
+  assign do_br_redir     = !do_trap_raw && !do_br_redir_raw && !trap_rec_pend_q && br_rec_pend_q;
+  assign do_ifu_rec      = !do_trap_raw && !do_br_redir_raw && !trap_rec_pend_q &&
+                           !br_rec_pend_q && ifu_rec_pend_q;
+  assign ext_redir       = do_trap_raw || do_br_redir_raw || do_ifu_raw ||
+                           trap_rec_pend_q || br_rec_pend_q || ifu_rec_pend_q;
 
   // ==========================================================================
   // 4. Sub-Module Interconnect Signals
@@ -401,7 +427,8 @@ module core_bpu #(
     s3_it_ovr      = s3_active && s3_s2_pred_q.cfi_valid &&
                      (s3_s2_pred_q.cfi_type == CFI_IND) && s3_s2_pred_q.pred_taken &&
                      s3_it_hit && (s3_it_tgt != s3_s2_pred_q.pred_target);
-    s3_override_o  = s3_sc_ovr || s3_it_ovr;
+    // Unified S2+S3 override in S3 (breaks 22.04ns S2 TAGE -> BPU -> FTQ combinational loop!)
+    s3_override_o  = s3_active && (s3_s2_diff_q || s3_sc_ovr || s3_it_ovr);
 
     s3_final_taken = s3_sc_ovr ? s3_sc_pred : s3_s2_pred_q.pred_taken;
     s3_final_tgt   = s3_it_ovr ? s3_it_tgt  : s3_s2_pred_q.pred_target;
@@ -421,7 +448,7 @@ module core_bpu #(
   end
 
   // ==========================================================================
-  // 6. s2 (B1) Evaluation: FTB + TAGE + Loop + RAS Override Check
+  // 6. s2 (B1) Evaluation: FTB + TAGE + Loop (override pipelined into S3!)
   // ==========================================================================
   logic        s2_active;
   logic        s2_cfi_valid;
@@ -431,8 +458,8 @@ module core_bpu #(
   logic [30:0] s2_btb_tgt;
   logic        s2_final_taken;
   logic [30:0] s2_final_tgt;
-  logic [30:0] s2_next_pc;
   logic        s2_diff;
+  bpu_pred_t   s2_pred_stage;
 
   always_comb begin
     s2_active = (BPU_PROFILE != 0) && s2_valid_q && !ext_redir && !s3_override_o;
@@ -479,26 +506,29 @@ module core_bpu #(
                 (s2_cfi_type  != s2_s1_pred_q.cfi_type)
               ));
 
-    s2_override_o = s2_active && s2_diff;
-    s2_next_pc    = s2_final_taken ? s2_final_tgt : fall_thru_pc(s2_s1_pred_q.start_pc[30:1]);
+    // Override & FTQ writeback deferred 1 cycle to S3 (zero combinational exit from u_tage_scl!)
+    s2_override_o = 1'b0;
 
-    s2_pred_o               = s2_s1_pred_q;
-    s2_pred_o.valid         = s2_active;
-    s2_pred_o.cfi_valid     = s2_cfi_valid;
-    s2_pred_o.cfi_offset    = s2_cfi_off;
-    s2_pred_o.cfi_is_rvc    = s2_cfi_rvc;
-    s2_pred_o.cfi_type      = s2_cfi_type;
-    s2_pred_o.pred_taken    = s2_final_taken;
-    s2_pred_o.pred_target   = s2_final_tgt;
-    s2_pred_o.meta[2:0]     = s2_tage_prov;
-    s2_pred_o.meta[5:3]     = s2_tage_prov_ctr;
-    s2_pred_o.meta[6]       = s2_tage_alt_pred;
-    s2_pred_o.meta[7]       = s2_tage_pred;
-    s2_pred_o.meta[11:8]    = s2_tage_u_vec;
-    s2_pred_o.meta[12]      = s2_loop_use;
-    s2_pred_o.meta[13]      = s2_loop_pred;
-    s2_pred_o.meta[59]      = s2_tage_prov_pred;
-    s2_pred_o.meta[60]      = s2_active;
+    s2_pred_stage               = s2_s1_pred_q;
+    s2_pred_stage.valid         = s2_active;
+    s2_pred_stage.cfi_valid     = s2_cfi_valid;
+    s2_pred_stage.cfi_offset    = s2_cfi_off;
+    s2_pred_stage.cfi_is_rvc    = s2_cfi_rvc;
+    s2_pred_stage.cfi_type      = s2_cfi_type;
+    s2_pred_stage.pred_taken    = s2_final_taken;
+    s2_pred_stage.pred_target   = s2_final_tgt;
+    s2_pred_stage.meta[2:0]     = s2_tage_prov;
+    s2_pred_stage.meta[5:3]     = s2_tage_prov_ctr;
+    s2_pred_stage.meta[6]       = s2_tage_alt_pred;
+    s2_pred_stage.meta[7]       = s2_tage_pred;
+    s2_pred_stage.meta[11:8]    = s2_tage_u_vec;
+    s2_pred_stage.meta[12]      = s2_loop_use;
+    s2_pred_stage.meta[13]      = s2_loop_pred;
+    s2_pred_stage.meta[59]      = s2_tage_prov_pred;
+    s2_pred_stage.meta[60]      = s2_active;
+
+    s2_pred_o       = '0;
+    s2_pred_o.valid = 1'b0;
   end
 
   // ==========================================================================
@@ -562,17 +592,17 @@ module core_bpu #(
   logic [30:0]           br_tgt_hw;
   logic                  br_phr_b;
 
-  assign br_tgt_hw      = br_redir_i.target_pc[31:1];
-  assign br_phr_b       = phr_in_bit(br_redir_i.actual_taken, br_tgt_hw[4], br_tgt_hw[1]);
-  assign rec_delta_full = br_recover_meta_i[58:54] - arch_br_cnt_next;
+  assign br_tgt_hw      = br_rec_tgt_hw_q;
+  assign br_phr_b       = phr_in_bit(br_rec_taken_q, br_tgt_hw[4], br_tgt_hw[1]);
+  assign rec_delta_full = br_rec_meta_hist_q[34:30] - br_rec_arch_cnt_q;
   assign rec_delta      = rec_delta_full[3:0];
   assign rec_ghr_mask   = (80'd1 << rec_delta) - 80'd1;
   assign rec_phr_mask   = (16'd1 << rec_delta) - 16'd1;
-  assign rec_pre_ghr    = (arch_ghr_next << rec_delta) |
-                          ({65'd0, br_recover_meta_i[38:24]} & rec_ghr_mask);
-  assign rec_pre_phr    = (arch_phr_next << rec_delta) |
-                          ({1'b0,  br_recover_meta_i[53:39]} & rec_phr_mask);
-  assign rec_post_ghr   = {rec_pre_ghr[CORE_GHR_W-2:0], br_redir_i.actual_taken};
+  assign rec_pre_ghr    = (br_rec_arch_ghr_q << rec_delta) |
+                          ({65'd0, br_rec_meta_hist_q[14:0]} & rec_ghr_mask);
+  assign rec_pre_phr    = (br_rec_arch_phr_q << rec_delta) |
+                          ({1'b0,  br_rec_meta_hist_q[29:15]} & rec_phr_mask);
+  assign rec_post_ghr   = {rec_pre_ghr[CORE_GHR_W-2:0], br_rec_taken_q};
   assign rec_post_phr   = {rec_pre_phr[CORE_PHR_W-2:0], br_phr_b};
 
   always_comb begin
@@ -582,8 +612,10 @@ module core_bpu #(
     spec_fh_next     = spec_fh_q;
     spec_br_cnt_next = spec_br_cnt_q;
 
-    if (do_trap_flush) begin
-      pc_next          = trap_flush_i.flush_pc[31:1];
+    if (do_trap_raw || do_br_redir_raw || do_ifu_raw) begin
+      // Cycle 0 of external redirect: stall fetch 1 cycle while target/history latches cleanly
+    end else if (do_trap_rec) begin
+      pc_next          = rec_pc_q;
       spec_ghr_next    = arch_ghr_next;
       spec_phr_next    = arch_phr_next;
       spec_fh_next     = arch_fh_next;
@@ -593,9 +625,9 @@ module core_bpu #(
       spec_ghr_next    = rec_post_ghr;
       spec_phr_next    = rec_post_phr;
       spec_fh_next     = fh_from_ghr(rec_post_ghr);
-      spec_br_cnt_next = br_recover_meta_i[58:54] + 5'd1;
-    end else if (do_ifu_redir) begin
-      pc_next          = ifu_redir_pc_i[31:1];
+      spec_br_cnt_next = br_rec_meta_hist_q[34:30] + 5'd1;
+    end else if (do_ifu_rec) begin
+      pc_next          = rec_pc_q;
       // Keep spec history consistent (next br_redir/trap_flush snaps exact if cold-miss shifted)
       spec_ghr_next    = spec_ghr_q;
       spec_phr_next    = spec_phr_q;
@@ -611,16 +643,6 @@ module core_bpu #(
                                         s3_pre_ghr_q[35], s3_pre_ghr_q[39], s3_pre_ghr_q[79],
                                         s3_final_taken);
       spec_br_cnt_next = s3_pre_br_cnt_q + 5'd1;
-    end else if (s2_override_o) begin
-      logic s2_pb;
-      s2_pb            = phr_in_bit(s2_final_taken, s2_final_tgt[4], s2_final_tgt[1]);
-      pc_next          = s2_next_pc;
-      spec_ghr_next    = {s2_pre_ghr_q[CORE_GHR_W-2:0], s2_final_taken};
-      spec_phr_next    = {s2_pre_phr_q[CORE_PHR_W-2:0], s2_pb};
-      spec_fh_next     = fh_bundle_step(s2_pre_fh_q, s2_pre_ghr_q[7], s2_pre_ghr_q[15],
-                                        s2_pre_ghr_q[35], s2_pre_ghr_q[39], s2_pre_ghr_q[79],
-                                        s2_final_taken);
-      spec_br_cnt_next = s2_pre_br_cnt_q + 5'd1;
     end else if (s1_fire) begin
       logic s1_pb;
       s1_pb            = phr_in_bit(s1_pred_o.pred_taken, s1_pred_o.pred_target[4],
@@ -635,12 +657,10 @@ module core_bpu #(
     end
   end
 
-  // Hash calculations (all O(1) XORs using folded history CSRs!)
+  // Hash calculations (all O(1) XORs using folded history CSRs; s2_tage_tag pre-registered in S1!)
   assign sram_rd_idx = calc_tage_idx(pc_next[13:0], spec_fh_next.i8, spec_fh_next.i16,
                                      spec_fh_next.i36, spec_fh_next.i80, spec_phr_next);
-  assign s2_tage_tag = calc_tage_tag(s2_s1_pred_q.start_pc[9:0], s2_pre_fh_q.t16a,
-                                     s2_pre_fh_q.t16b, s2_pre_fh_q.t36a, s2_pre_fh_q.t36b,
-                                     s2_pre_fh_q.t80a, s2_pre_fh_q.t80b, s2_pre_ghr_q[7:0]);
+  assign s2_tage_tag = s2_tage_tag_q;
   assign tr_tage_idx = calc_tage_idx(train_i.start_pc[13:0], arch_fh_q.i8, arch_fh_q.i16,
                                      arch_fh_q.i36, arch_fh_q.i80, arch_phr_q);
   assign tr_tage_tag = calc_tage_tag(train_i.start_pc[9:0], arch_fh_q.t16a, arch_fh_q.t16b,
@@ -670,8 +690,13 @@ module core_bpu #(
       spec_phr_q     <= '0;
       spec_fh_q      <= '0;
       spec_br_cnt_q  <= 5'd0;
-      s2_valid_q     <= 1'b0;
-      s3_valid_q     <= 1'b0;
+      s2_valid_q      <= 1'b0;
+      s3_valid_q      <= 1'b0;
+      s3_s2_diff_q    <= 1'b0;
+      trap_rec_pend_q <= 1'b0;
+      br_rec_pend_q   <= 1'b0;
+      ifu_rec_pend_q  <= 1'b0;
+      rec_pc_q        <= RESET_PC[31:1];
     end else begin
       pc_q           <= pc_next;
       arch_ghr_q     <= arch_ghr_next;
@@ -682,6 +707,25 @@ module core_bpu #(
       spec_phr_q     <= spec_phr_next;
       spec_fh_q      <= spec_fh_next;
       spec_br_cnt_q  <= spec_br_cnt_next;
+      if (do_trap_raw) begin
+        trap_rec_pend_q <= 1'b1;
+        br_rec_pend_q   <= 1'b0;
+        ifu_rec_pend_q  <= 1'b0;
+        rec_pc_q        <= trap_flush_i.flush_pc[31:1];
+      end else if (do_br_redir_raw) begin
+        trap_rec_pend_q <= 1'b0;
+        br_rec_pend_q   <= 1'b1;
+        ifu_rec_pend_q  <= 1'b0;
+      end else if (do_ifu_raw) begin
+        trap_rec_pend_q <= 1'b0;
+        br_rec_pend_q   <= 1'b0;
+        ifu_rec_pend_q  <= 1'b1;
+        rec_pc_q        <= ifu_redir_pc_i[31:1];
+      end else begin
+        trap_rec_pend_q <= 1'b0;
+        br_rec_pend_q   <= 1'b0;
+        ifu_rec_pend_q  <= 1'b0;
+      end
 
       if (BPU_PROFILE != 0) begin
         // s1 -> s2 valid
@@ -690,30 +734,47 @@ module core_bpu #(
         end else begin
           s2_valid_q <= s1_fire;
         end
-        // s2 -> s3 valid (drains even when ftq_ready_i == 0!)
+        // s2 -> s3 valid + deferred s2_diff flag (drains even when ftq_ready_i == 0!)
         if (ext_redir || s3_override_o) begin
-          s3_valid_q <= 1'b0;
+          s3_valid_q   <= 1'b0;
+          s3_s2_diff_q <= 1'b0;
         end else begin
-          s3_valid_q <= s2_valid_q;
+          s3_valid_q   <= s2_valid_q;
+          s3_s2_diff_q <= s2_valid_q && s2_diff;
         end
       end else begin
-        s2_valid_q <= 1'b0;
-        s3_valid_q <= 1'b0;
+        s2_valid_q   <= 1'b0;
+        s3_valid_q   <= 1'b0;
+        s3_s2_diff_q <= 1'b0;
       end
     end
   end
 
   // Pipeline data registers (no async reset -> compact dfxtp_2)
   always_ff @(posedge clk_i) begin
+    if (do_br_redir_raw) begin
+      br_rec_tgt_hw_q    <= br_redir_i.target_pc[31:1];
+      br_rec_taken_q     <= br_redir_i.actual_taken;
+      br_rec_cfi_type_q  <= br_redir_i.cfi_type;
+      br_rec_meta_hist_q <= br_recover_meta_i[58:24];
+      br_rec_ras_tos_q   <= br_recover_ras_tos_i;
+      br_rec_ras_top_q   <= br_recover_ras_top_i;
+      br_rec_arch_ghr_q  <= arch_ghr_next;
+      br_rec_arch_phr_q  <= arch_phr_next;
+      br_rec_arch_cnt_q  <= arch_br_cnt_next;
+    end
     if ((BPU_PROFILE != 0) && s1_fire) begin
       s2_s1_pred_q    <= s1_pred_o;
       s2_pre_ghr_q    <= spec_ghr_q;
       s2_pre_phr_q    <= spec_phr_q;
       s2_pre_fh_q     <= spec_fh_q;
       s2_pre_br_cnt_q <= spec_br_cnt_q;
+      s2_tage_tag_q   <= calc_tage_tag(pc_q[9:0], spec_fh_q.t16a, spec_fh_q.t16b,
+                                       spec_fh_q.t36a, spec_fh_q.t36b, spec_fh_q.t80a,
+                                       spec_fh_q.t80b, spec_ghr_q[7:0]);
     end
     if ((BPU_PROFILE != 0) && s2_valid_q && !ext_redir && !s3_override_o) begin
-      s3_s2_pred_q    <= s2_pred_o;
+      s3_s2_pred_q    <= s2_pred_stage;
       s3_pre_ghr_q    <= s2_pre_ghr_q;
       s3_pre_phr_q    <= s2_pre_phr_q;
       s3_pre_fh_q     <= s2_pre_fh_q;
@@ -795,11 +856,11 @@ module core_bpu #(
     .s3_push_pc_i            (s3_ras_push_pc),
     .s3_pop_i                (s3_ras_pop),
     .br_redir_mispred_i      (do_br_redir),
-    .br_redir_cfi_type_i     (br_redir_i.cfi_type),
-    .br_redir_actual_taken_i (br_redir_i.actual_taken),
-    .br_recover_tos_i        (br_recover_ras_tos_i),
-    .br_recover_top_i        (br_recover_ras_top_i),
-    .trap_flush_i            (do_trap_flush),
+    .br_redir_cfi_type_i     (br_rec_cfi_type_q),
+    .br_redir_actual_taken_i (br_rec_taken_q),
+    .br_recover_tos_i        (br_rec_ras_tos_q),
+    .br_recover_top_i        (br_rec_ras_top_q),
+    .trap_flush_i            (do_trap_rec),
     .train_i                 (train_i)
   );
 
@@ -832,7 +893,7 @@ module core_bpu #(
     .s3_sc_used_o        (s3_sc_used),
     .s3_sc_pred_o        (s3_sc_pred),
     .s3_sc_low_conf_o    (s3_sc_low_conf),
-    .loop_recover_i      (do_trap_flush || do_br_redir),
+    .loop_recover_i      (do_trap_rec || do_br_redir),
     .train_i             (train_i),
     .train_tage_idx_i    (tr_tage_idx),
     .train_tage_tag_i    (tr_tage_tag),

@@ -1,0 +1,123 @@
+{
+  "mode": "pnr",
+  "target": "core_alu",
+  "target_period_ns": 6.0,
+  "pdk": "sky130A (sky130_fd_sc_hd + sky130_sram_macros)",
+  "synthesis": {
+    "top_module": "core_alu",
+    "hier_netlist": "pnr/work_inc/ck_alu_signoff/core_alu/core_alu_hier_synth.v",
+    "module_count": 2,
+    "elaborated_rtl_module_instances": 2,
+    "cache_hits": 0,
+    "cache_misses": 2,
+    "cache_hit_ratio": 0.0,
+    "pruned_dead_outputs": {},
+    "abc_script": "+strash;&get,-n;&b;&dch,-f;&nf,{D};&put;buffer,-c;upsize,{D};dnsize,{D};stime,-p",
+    "abc_banned_weak_bufs": [
+      "sky130_fd_sc_hd__buf_1",
+      "sky130_fd_sc_hd__inv_1"
+    ],
+    "synth_stdcell_instances": 1159,
+    "synth_stdcell_area_um2": 9622.98,
+    "sram_2kb_macros": 0,
+    "sram_1kb_macros": 0,
+    "sram_macro_area_um2": 0.0,
+    "dfxtp_ff_count": 0,
+    "dfrtp_ff_count": 0,
+    "buf_1_count": 0,
+    "custom_cell_count": 31,
+    "custom_cells": {
+      "sky130_ck_mux4_4": 16,
+      "sky130_ck_xor2_4": 15
+    },
+    "drc_excluded_cell_count": 0,
+    "zero_drive_cell_count": 0,
+    "timing_breakdown_s": {
+      "sv2v_s": 0.07,
+      "yosys_hier_elab_s": 0.17,
+      "partition_hash_s": 0.06,
+      "parallel_mod_synth_s": 1.18,
+      "assemble_netlist_s": 0.0,
+      "total_synth_wall_s": 1.75
+    },
+    "slowest_modules": [
+      {
+        "module": "core_alu",
+        "wall_s": 1.17,
+        "cells": 862,
+        "area_um2": 7220.68
+      },
+      {
+        "module": "core_prefix_adder__p_7fb960",
+        "wall_s": 0.84,
+        "cells": 298,
+        "area_um2": 2402.3
+      }
+    ]
+  },
+  "pnr": {
+    "target": "core_alu",
+    "from_stage": "fp",
+    "to_stage": "drt",
+    "incremental_place": false,
+    "threads": 4,
+    "has_clock": false,
+    "stage_timings_s": {
+      "fp_s": 0.92,
+      "place_s": 1.99,
+      "cts_s": 7.04,
+      "grt_s": 1.56,
+      "drt_s": 297.78
+    },
+    "checkpoints": {
+      "fp": "pnr/work_inc/ck_alu_signoff/core_alu/01_fp_pdn.odb",
+      "place": "pnr/work_inc/ck_alu_signoff/core_alu/02_placed.odb",
+      "cts": "pnr/work_inc/ck_alu_signoff/core_alu/03_cts.odb",
+      "grt": "pnr/work_inc/ck_alu_signoff/core_alu/04_grt.odb",
+      "drt": "pnr/work_inc/ck_alu_signoff/core_alu/05_drt.odb"
+    },
+    "checkpoints_exist": {
+      "fp": true,
+      "place": true,
+      "cts": true,
+      "grt": true,
+      "drt": true
+    },
+    "die_w_um": 185.105,
+    "die_h_um": 185.105,
+    "die_area_um2": 34263.86,
+    "die_area_mm2": 0.034264,
+    "design_area_um2": 12762.0,
+    "utilization_pct": 54.0,
+    "post_drt_ss_wns_ns": -10.7506,
+    "post_drt_ss_tns_ns": -220.5229,
+    "post_drt_ss_fmax_mhz": 59.7,
+    "post_drt_ff_hold_wns_ns": 0.603,
+    "openroad_drt_drvs": 0,
+    "macros_placed": [],
+    "hardened_macro_export": {
+      "lef_path": "pnr/work_inc/ck_alu_signoff/core_alu/core_alu.lef",
+      "lib_path": "pnr/work_inc/ck_alu_signoff/core_alu/core_alu_ss.lib",
+      "pins": 132,
+      "timing_arcs": 32,
+      "method": "opensta_extracted_nldm_liberty_fallback",
+      "openroad_readback_ok": true,
+      "lef_exists": true,
+      "lef_bytes": 43631,
+      "lib_exists": true,
+      "lib_bytes": 28596,
+      "validation_wall_s": 0.15
+    },
+    "signoff": {
+      "magic_drc_total": 0,
+      "lvs_status": "MATCH",
+      "gds_exists": true,
+      "gds_bytes": 4848070,
+      "magic_drc_wall_s": 11.13,
+      "magic_ext_wall_s": 4.42,
+      "netgen_lvs_wall_s": 1.17
+    },
+    "layout_png": "results/plots/sky130_inc_core_alu_layout.png",
+    "total_pnr_wall_s": 309.29
+  }
+}

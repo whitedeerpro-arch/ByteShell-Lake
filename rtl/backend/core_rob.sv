@@ -143,9 +143,11 @@ module core_rob (
   logic                        sys_fencei_q;
   logic                        sys_flush_next_q;
 
-  // Circular pointers (6-bit wrap counters)
+  // Circular pointers (6-bit wrap counters) + pre-computed free count & head FTQ index
   logic [CORE_ROB_W:0]         head_q;
   logic [CORE_ROB_W:0]         tail_q;
+  logic [CORE_ROB_W:0]         rob_free_cnt_q;
+  logic [CORE_FTQ_W-1:0]       h0_ftq_idx_q;
 
   // RVFI auxiliary trace arrays (verification-only metadata; stripped in TARGET_SKY130)
 `ifndef TARGET_SKY130
@@ -159,24 +161,48 @@ module core_rob (
   logic [63:0] rvfi_order_q;
 `endif
 
-  logic [CORE_ROB_W-1:0] h0, h1, t0, t1;
+  logic [CORE_ROB_W-1:0] h0, h1, h2, t0, t1;
   assign h0 = head_q[CORE_ROB_W-1:0];
   assign h1 = h0 + 5'd1;
+  assign h2 = h0 + 5'd2;
   assign t0 = tail_q[CORE_ROB_W-1:0];
   assign t1 = t0 + 5'd1;
 
   assign rob_head_idx_o = h0;
   assign rob_tail_idx_o = t0;
-  assign rob_free_cnt_o = 6'd32 - (tail_q - head_q);
+  assign rob_free_cnt_o = rob_free_cnt_q;
 
-  // FTQ PC lookup for head & head+1
-  assign ftq_pc_idx_o[0] = meta_q[h0].ftq_idx;
+  // FTQ PC lookup for head (direct registered h0_ftq_idx_q cuts 4ns head_q->32:1 mux!) & head+1
+  assign ftq_pc_idx_o[0] = h0_ftq_idx_q;
   assign ftq_pc_idx_o[1] = meta_q[h1].ftq_idx;
 
+  // Parallel Kogge-Stone prefix adders for ROB head PC & sequential next-PC / cross-page +2 tval
+  // (eliminates chained ripple adders on ftq_pc_start_i[0] -> pc_h0 + 2 -> u_csr!)
+  logic [30:0] pc_h0_hw, next_pc_h0_seq_hw;
+  logic        pc_h0_cout_unused, next_pc_h0_cout_unused;
+  logic [2:0]  h0_next_hw_off;
+  assign h0_next_hw_off = {1'b0, meta_q[h0].ftq_offset} + ((meta_q[h0].is_rvc || exc_valid_q[h0]) ? 3'd1 : 3'd2);
+
+  core_prefix_adder #(.WIDTH(31)) u_pc_h0_add (
+    .a_i    (ftq_pc_start_i[0]),
+    .b_i    ({29'd0, meta_q[h0].ftq_offset}),
+    .cin_i  (1'b0),
+    .sum_o  (pc_h0_hw),
+    .cout_o (pc_h0_cout_unused)
+  );
+
+  core_prefix_adder #(.WIDTH(31)) u_next_pc_h0_add (
+    .a_i    (ftq_pc_start_i[0]),
+    .b_i    ({28'd0, h0_next_hw_off}),
+    .cin_i  (1'b0),
+    .sum_o  (next_pc_h0_seq_hw),
+    .cout_o (next_pc_h0_cout_unused)
+  );
+
   logic [31:0] pc_h0, pc_h1, next_pc_h0, next_pc_h1;
-  assign pc_h0      = {ftq_pc_start_i[0], 1'b0} + {29'd0, meta_q[h0].ftq_offset, 1'b0};
+  assign pc_h0      = {pc_h0_hw, 1'b0};
   assign pc_h1      = {ftq_pc_start_i[1], 1'b0} + {29'd0, meta_q[h1].ftq_offset, 1'b0};
-  assign next_pc_h0 = meta_q[h0].is_branch ? {br_tgt_q[h0], 1'b0} : (pc_h0 + (meta_q[h0].is_rvc ? 32'd2 : 32'd4));
+  assign next_pc_h0 = meta_q[h0].is_branch ? {br_tgt_q[h0], 1'b0} : {next_pc_h0_seq_hw, 1'b0};
   assign next_pc_h1 = meta_q[h1].is_branch ? {br_tgt_q[h1], 1'b0} : (pc_h1 + (meta_q[h1].is_rvc ? 32'd2 : 32'd4));
 
   // Age helper: returns 1 if idx_a is older than idx_b relative to head_q
@@ -192,22 +218,25 @@ module core_rob (
   endfunction
 
   // Commit Decision Logic (In-Order at ROB Head)
+  // Hold branch commit 1 cycle while registered br_redir_i updates br_taken_q/br_mispred_q/br_tgt_q!
+  logic h0_br_pend, h1_br_pend;
   logic h0_ready, h1_ready;
   logic take_irq;
   logic take_exc;
   logic do_comm0, do_comm1;
   logic wait_fencei;
 
+  assign h0_br_pend  = br_redir_i.valid && (br_redir_i.rob_idx == h0);
+  assign h1_br_pend  = br_redir_i.valid && (br_redir_i.rob_idx == h1);
   assign wait_fencei = sys_pend_q && sys_fencei_q && !fencei_done_i;
-  assign h0_ready    = valid_q[h0] && done_q[h0] && !wait_fencei;
-  assign h1_ready    = valid_q[h1] && done_q[h1];
+  assign h0_ready    = valid_q[h0] && done_q[h0] && !wait_fencei && !h0_br_pend;
+  assign h1_ready    = valid_q[h1] && done_q[h1] && !h1_br_pend;
 
   // Take pending interrupt cleanly before executing/committing a valid ROB head entry.
-  // Never abort a serialized op (CSR/AMO/FENCE/MRET/SRET/ECALL) at ROB head: its
-  // architectural side effects (e.g., csrs sstatus setting SIE) may already have
-  // executed in EX1/MemBlock, so it must commit before the interrupt is taken!
+  // Never abort a serialized op (CSR/AMO/FENCE/MRET/SRET/ECALL) or ROB-head load (could be
+  // launching an uncached MMIO read with side effects when trap_flush_q is 1-cycle pipelined!).
   assign take_irq = valid_q[h0] && csr_live_i.irq_pending &&
-                    !wait_fencei && !sys_pend_q && !meta_q[h0].is_serial;
+                    !wait_fencei && !sys_pend_q && !meta_q[h0].is_serial && !meta_q[h0].is_load;
   assign take_exc = !take_irq && h0_ready && exc_valid_q[h0];
 
   assign do_comm0 = !take_irq && !take_exc && h0_ready;
@@ -244,10 +273,16 @@ module core_rob (
   assign retire_cnt_o = do_comm1 ? 2'd2 : (do_comm0 ? 2'd1 : 2'd0);
 
   // Trap / MRET / SRET / Global Flush Generation
+  // 1-cycle registered trap_flush_q severs u_rob -> global flush broadcast (3,000+ sinks
+  // across BPU/FTQ/IFU/ICache/Rename/IQ/PRF/MemBlock); ROB clears immediately on cycle t
+  // so zero younger ops can commit while trap_flush_q broadcasts from 0.0ns FFs on cycle t+1!
+  trap_flush_t trap_flush_comb;
+  trap_flush_t trap_flush_q;
+
   always_comb begin
     logic [31:0] exc_tval;
     if (exc_code_q[h0] == EXC_INSN_ACCESS_FAULT || exc_code_q[h0] == EXC_INSN_PAGE_FAULT) begin
-      exc_tval = meta_q[h0].exc_hi_half ? (pc_h0 + 32'd2) : pc_h0;
+      exc_tval = meta_q[h0].exc_hi_half ? {next_pc_h0_seq_hw, 1'b0} : pc_h0;
     end else if (exc_code_q[h0] == EXC_BREAKPOINT) begin
       exc_tval = pc_h0;
     end else if (exc_code_q[h0] == EXC_ECALL_U || exc_code_q[h0] == EXC_ECALL_S || exc_code_q[h0] == EXC_ECALL_M) begin
@@ -265,36 +300,39 @@ module core_rob (
     mret_valid_o  = do_comm0 && sys_pend_q && sys_mret_q;
     sret_valid_o  = do_comm0 && sys_pend_q && sys_sret_q;
 
-    trap_flush_o              = '0;
-    trap_flush_o.sfence_scope = sys_sfence_scope_q;
-    trap_flush_o.sfence_asid  = sys_sfence_asid_q;
-    trap_flush_o.sfence_vaddr = sys_sfence_vaddr_q;
+    trap_flush_comb              = '0;
+    trap_flush_comb.sfence_scope = sys_sfence_scope_q;
+    trap_flush_comb.sfence_asid  = sys_sfence_asid_q;
+    trap_flush_comb.sfence_vaddr = sys_sfence_vaddr_q;
 
     if (take_irq || take_exc) begin
-      trap_flush_o.flush_valid = 1'b1;
-      trap_flush_o.flush_pc    = trap_target_pc_i;
+      trap_flush_comb.flush_valid = 1'b1;
+      trap_flush_comb.flush_pc    = trap_target_pc_i;
     end else if (wait_fencei) begin
       // Request D$ CLEAN_ALL + I$ invalidate BEFORE committing FENCE.I and flushing pipeline
-      trap_flush_o.fencei_valid = 1'b1;
+      trap_flush_comb.fencei_valid = 1'b1;
     end else if (do_comm0 && sys_pend_q) begin
       if (sys_mret_q) begin
-        trap_flush_o.flush_valid = 1'b1;
-        trap_flush_o.flush_pc    = mret_pc_i;
+        trap_flush_comb.flush_valid = 1'b1;
+        trap_flush_comb.flush_pc    = mret_pc_i;
       end else if (sys_sret_q) begin
-        trap_flush_o.flush_valid = 1'b1;
-        trap_flush_o.flush_pc    = sret_pc_i;
+        trap_flush_comb.flush_valid = 1'b1;
+        trap_flush_comb.flush_pc    = sret_pc_i;
       end else if (sys_sfence_q) begin
-        trap_flush_o.flush_valid  = 1'b1;
-        trap_flush_o.sfence_valid = 1'b1;
-        trap_flush_o.flush_pc     = next_pc_h0;
+        trap_flush_comb.flush_valid  = 1'b1;
+        trap_flush_comb.sfence_valid = 1'b1;
+        trap_flush_comb.flush_pc     = next_pc_h0;
       end else if (sys_fencei_q) begin
-        trap_flush_o.flush_valid  = 1'b1;
-        trap_flush_o.flush_pc     = next_pc_h0;
+        trap_flush_comb.flush_valid  = 1'b1;
+        trap_flush_comb.flush_pc     = next_pc_h0;
       end else if (sys_flush_next_q) begin
-        trap_flush_o.flush_valid = 1'b1;
-        trap_flush_o.flush_pc    = next_pc_h0;
+        trap_flush_comb.flush_valid = 1'b1;
+        trap_flush_comb.flush_pc    = next_pc_h0;
       end
     end
+
+    trap_flush_o              = trap_flush_q;
+    trap_flush_o.fencei_valid = trap_flush_comb.fencei_valid;
   end
 
   // RVFI Observation Output
@@ -312,7 +350,7 @@ module core_rob (
       rvfi_o[0].rd_addr   = (do_comm0 && meta_q[h0].rd_en) ? meta_q[h0].arch_rd : 5'd0;
       rvfi_o[0].rd_wdata  = (do_comm0 && meta_q[h0].rd_en) ? rvfi_wdata_q[h0] : 32'd0;
       rvfi_o[0].pc_rdata  = pc_h0;
-      rvfi_o[0].pc_wdata  = trap_flush_o.flush_valid ? trap_flush_o.flush_pc : next_pc_h0;
+      rvfi_o[0].pc_wdata  = trap_flush_comb.flush_valid ? trap_flush_comb.flush_pc : next_pc_h0;
       rvfi_o[0].mem_addr  = rvfi_maddr_q[h0];
       rvfi_o[0].mem_rmask = do_comm0 ? rvfi_mrmask_q[h0] : 4'd0;
       rvfi_o[0].mem_wmask = do_comm0 ? rvfi_mwmask_q[h0] : 4'd0;
@@ -349,6 +387,8 @@ module core_rob (
       br_mispred_q        <= 32'd0;
       head_q              <= 6'd0;
       tail_q              <= 6'd0;
+      rob_free_cnt_q      <= 6'd32;
+      h0_ftq_idx_q        <= {CORE_FTQ_W{1'b0}};
       oldest_exc_v_q      <= 1'b0;
       oldest_exc_idx_q    <= 5'd0;
       oldest_exc_br_dep_q <= 4'd0;
@@ -362,6 +402,7 @@ module core_rob (
       sys_sfence_vaddr_q  <= 32'd0;
       sys_fencei_q        <= 1'b0;
       sys_flush_next_q    <= 1'b0;
+      trap_flush_q        <= '0;
       for (int i = 0; i < CORE_ROB_ENTRIES; i = i + 1) begin
         exc_code_q[i] <= 4'd0;
         br_dep_q[i]   <= 4'd0;
@@ -374,13 +415,25 @@ module core_rob (
       rvfi_order_q <= rvfi_order_q + {62'd0, retire_cnt_o};
 `endif
 
-      if (trap_flush_o.flush_valid) begin
-        // Complete ROB flush (head advances past committed/faulted insn, tail resets to head)
+      if (trap_flush_q.flush_valid) begin
+        trap_flush_q.flush_valid  <= 1'b0;
+        trap_flush_q.sfence_valid <= 1'b0;
+      end else if (trap_flush_comb.flush_valid) begin
+        trap_flush_q <= trap_flush_comb;
+      end else begin
+        trap_flush_q.flush_valid  <= 1'b0;
+        trap_flush_q.sfence_valid <= 1'b0;
+      end
+
+      if (trap_flush_comb.flush_valid || trap_flush_q.flush_valid) begin
+        // Complete ROB flush immediately on cycle t (and hold empty on cycle t+1 broadcast)
         valid_q        <= 32'd0;
         done_q         <= 32'd0;
         exc_valid_q    <= 32'd0;
         head_q         <= 6'd0;
         tail_q         <= 6'd0;
+        rob_free_cnt_q <= 6'd32;
+        h0_ftq_idx_q   <= {CORE_FTQ_W{1'b0}};
         oldest_exc_v_q <= 1'b0;
         sys_pend_q     <= 1'b0;
       end else begin
@@ -496,8 +549,18 @@ module core_rob (
           next_tail         = tail_q + 6'd2;
         end
 
-        head_q <= next_head;
-        tail_q <= next_tail;
+        head_q         <= next_head;
+        tail_q         <= next_tail;
+        rob_free_cnt_q <= 6'd32 - (next_tail - next_head);
+        if (disp_valid_i[0] && (t0 == next_head[CORE_ROB_W-1:0])) begin
+          h0_ftq_idx_q <= disp_uop_i[0].ftq_idx;
+        end else if (disp_valid_i[1] && (t1 == next_head[CORE_ROB_W-1:0])) begin
+          h0_ftq_idx_q <= disp_uop_i[1].ftq_idx;
+        end else if (do_comm1) begin
+          if (valid_q[h2]) h0_ftq_idx_q <= meta_q[h2].ftq_idx;
+        end else if (do_comm0) begin
+          if (valid_q[h1]) h0_ftq_idx_q <= meta_q[h1].ftq_idx;
+        end
       end
     end
   end

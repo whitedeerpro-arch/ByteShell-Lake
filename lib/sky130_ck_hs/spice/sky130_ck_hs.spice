@@ -1,0 +1,146 @@
+* CoreKernel-O2 SKY130A High-Speed Custom Standard Cell Library (sky130_ck_hs)
+* Real SKY130A BSIM4 transistors (L=0.15 um), integrated VPWR/VGND well taps.
+
+.subckt sky130_ck_xor2_4 A B VGND VPWR X
+X0 VPWR A ab VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X1 VGND A ab VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X2 ab A VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X3 ab A VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X4 VPWR B bb VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X5 VGND B bb VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X6 bb B VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X7 bb B VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X8 xb B ab VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X9 xb B A VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X10 ab B xb VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X11 A B xb VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X12 xb bb A VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X13 xb bb ab VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X14 A bb xb VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X15 ab bb xb VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X16 VPWR xb X VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X17 VGND xb X VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X18 X xb VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X19 X xb VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X20 VPWR xb X VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X21 VGND xb X VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X22 X xb VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X23 X xb VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+.ends
+
+.subckt sky130_ck_mux4_4 A0 A1 A2 A3 S0 S1 VGND VPWR X
+X0 VPWR S0 s0b VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X1 VGND S0 s0b VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X2 A0 S0 n0 VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X3 n0 s0b A1 VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X4 A0 s0b n0 VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X5 n0 S0 A1 VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X6 A2 S0 n1 VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X7 n1 s0b A3 VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X8 A2 s0b n1 VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X9 n1 S0 A3 VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X10 VPWR S1 s1b VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X11 VGND S1 s1b VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X12 n0 S1 m VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X13 m s1b n1 VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X14 n0 s1b m VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X15 m S1 n1 VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X16 VPWR m mb VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X17 VGND m mb VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X18 mb m VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X19 mb m VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X20 VPWR mb X VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X21 VGND mb X VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X22 X mb VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X23 X mb VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X24 VPWR mb X VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X25 VGND mb X VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X26 X mb VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X27 X mb VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+.ends
+
+.subckt sky130_ck_fa_fast A B CIN COUT SUM VGND VPWR
+X0 COUT coutb VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X1 COUT coutb VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X2 VPWR coutb COUT VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X3 VGND coutb COUT VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X4 COUT coutb VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X5 COUT coutb VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X6 coutb B cp_ab VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X7 coutb B cn_ab VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X8 cp_ab B coutb VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X9 cn_ab B coutb VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X10 VPWR A cp_ab VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X11 VGND A cn_ab VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X12 cp_ab A VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X13 cn_ab A VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X14 VPWR A cp_or VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X15 VGND A cn_or VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X16 cp_or A VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X17 cn_or A VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X18 VPWR B cp_or VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X19 VGND B cn_or VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X20 cp_or B VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X21 cn_or B VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X22 coutb CIN cp_or VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X23 coutb CIN cn_or VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X24 cp_or CIN coutb VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X25 cn_or CIN coutb VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X26 VPWR A sp_or VPWR sky130_fd_pr__pfet_01v8 w=0.850 l=0.15 ad=0.2380 pd=2.260 as=0.2380 ps=2.260
+X27 VGND A sn_or VGND sky130_fd_pr__nfet_01v8 w=0.600 l=0.15 ad=0.1680 pd=1.760 as=0.1680 ps=1.760
+X28 sp_or B VPWR VPWR sky130_fd_pr__pfet_01v8 w=0.850 l=0.15 ad=0.2380 pd=2.260 as=0.2380 ps=2.260
+X29 sn_or B VGND VGND sky130_fd_pr__nfet_01v8 w=0.600 l=0.15 ad=0.1680 pd=1.760 as=0.1680 ps=1.760
+X30 VPWR CIN sp_or VPWR sky130_fd_pr__pfet_01v8 w=0.850 l=0.15 ad=0.2380 pd=2.260 as=0.2380 ps=2.260
+X31 VGND CIN sn_or VGND sky130_fd_pr__nfet_01v8 w=0.600 l=0.15 ad=0.1680 pd=1.760 as=0.1680 ps=1.760
+X32 sp_or coutb sumb VPWR sky130_fd_pr__pfet_01v8 w=0.850 l=0.15 ad=0.2380 pd=2.260 as=0.2380 ps=2.260
+X33 sn_or coutb sumb VGND sky130_fd_pr__nfet_01v8 w=0.600 l=0.15 ad=0.1680 pd=1.760 as=0.1680 ps=1.760
+X34 sumb CIN sp_s2 VPWR sky130_fd_pr__pfet_01v8 w=0.850 l=0.15 ad=0.2380 pd=2.260 as=0.2380 ps=2.260
+X35 sumb CIN sn_s2 VGND sky130_fd_pr__nfet_01v8 w=0.600 l=0.15 ad=0.1680 pd=1.760 as=0.1680 ps=1.760
+X36 sp_s2 B sp_s1 VPWR sky130_fd_pr__pfet_01v8 w=0.850 l=0.15 ad=0.2380 pd=2.260 as=0.2380 ps=2.260
+X37 sn_s2 B sn_s1 VGND sky130_fd_pr__nfet_01v8 w=0.600 l=0.15 ad=0.1680 pd=1.760 as=0.1680 ps=1.760
+X38 sp_s1 A VPWR VPWR sky130_fd_pr__pfet_01v8 w=0.850 l=0.15 ad=0.2380 pd=2.260 as=0.2380 ps=2.260
+X39 sn_s1 A VGND VGND sky130_fd_pr__nfet_01v8 w=0.600 l=0.15 ad=0.1680 pd=1.760 as=0.1680 ps=1.760
+X40 VPWR sumb SUM VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X41 VGND sumb SUM VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X42 SUM sumb VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X43 SUM sumb VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+.ends
+
+.subckt sky130_ck_dfxtp_fast CLK D Q VGND VPWR
+X0 D clki m1 VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X1 D clkb m1 VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X2 VPWR m1 m2 VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X3 VGND m1 m2 VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X4 m2 m1 VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X5 m2 m1 VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X6 VPWR m2 mkp VPWR sky130_fd_pr__pfet_01v8 w=0.450 l=0.15 ad=0.1260 pd=1.460 as=0.1260 ps=1.460
+X7 VGND m2 mkn VGND sky130_fd_pr__nfet_01v8 w=0.420 l=0.15 ad=0.1176 pd=1.400 as=0.1176 ps=1.400
+X8 mkp clkb m1 VPWR sky130_fd_pr__pfet_01v8 w=0.450 l=0.15 ad=0.1260 pd=1.460 as=0.1260 ps=1.460
+X9 mkn clki m1 VGND sky130_fd_pr__nfet_01v8 w=0.420 l=0.15 ad=0.1176 pd=1.400 as=0.1176 ps=1.400
+X10 VPWR CLK clkb VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X11 VGND CLK clkb VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X12 clkb CLK VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X13 clkb CLK VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X14 VPWR clkb clki VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X15 VGND clkb clki VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X16 clki clkb VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X17 clki clkb VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X18 m2 clkb s1 VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X19 s1 clkb m2 VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X20 m2 clki s1 VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X21 s1 clki m2 VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X22 VPWR s1 s2 VPWR sky130_fd_pr__pfet_01v8 w=0.450 l=0.15 ad=0.1260 pd=1.460 as=0.1260 ps=1.460
+X23 VGND s1 s2 VGND sky130_fd_pr__nfet_01v8 w=0.420 l=0.15 ad=0.1176 pd=1.400 as=0.1176 ps=1.400
+X24 VPWR s2 skp VPWR sky130_fd_pr__pfet_01v8 w=0.450 l=0.15 ad=0.1260 pd=1.460 as=0.1260 ps=1.460
+X25 VGND s2 skn VGND sky130_fd_pr__nfet_01v8 w=0.420 l=0.15 ad=0.1176 pd=1.400 as=0.1176 ps=1.400
+X26 skp clki s1 VPWR sky130_fd_pr__pfet_01v8 w=0.450 l=0.15 ad=0.1260 pd=1.460 as=0.1260 ps=1.460
+X27 skn clkb s1 VGND sky130_fd_pr__nfet_01v8 w=0.420 l=0.15 ad=0.1176 pd=1.400 as=0.1176 ps=1.400
+X28 VPWR s1 Q VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X29 VGND s1 Q VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X30 Q s1 VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X31 Q s1 VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X32 VPWR s1 Q VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X33 VGND s1 Q VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+X34 Q s1 VPWR VPWR sky130_fd_pr__pfet_01v8 w=1.000 l=0.15 ad=0.2800 pd=2.560 as=0.2800 ps=2.560
+X35 Q s1 VGND VGND sky130_fd_pr__nfet_01v8 w=0.650 l=0.15 ad=0.1820 pd=1.860 as=0.1820 ps=1.860
+.ends

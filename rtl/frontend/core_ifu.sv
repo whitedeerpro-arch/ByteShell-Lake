@@ -186,15 +186,24 @@ module core_ifu #(
   logic                  f2_self_redir_is_rvc;
   logic [2:0]            f2_self_redir_cfi_type;
 
-  assign ext_flush = (br_redir_i.valid && br_redir_i.mispred) || trap_flush_i.flush_valid;
-  assign ic_kill_o = ext_flush || f2_self_redir;
+  // 1-Cycle Registered F2 Predecode Redirect Outputs (0.0ns FFs into u_ftq & u_bpu,
+  // severing 10.35ns u_icache->u_ifu F2 bypass from u_bpu/u_tage_scl and u_ftq!)
+  logic                  ifu_redir_valid_q;
+  logic [31:0]           ifu_redir_pc_q;
+  logic [CORE_FTQ_W-1:0] ifu_redir_ftq_idx_q;
+  logic [1:0]            ifu_redir_cfi_off_q;
+  logic                  ifu_redir_is_rvc_q;
+  logic [2:0]            ifu_redir_cfi_type_q;
 
-  assign ifu_redir_valid_o    = f2_self_redir && !ext_flush;
-  assign ifu_redir_pc_o       = f2_self_redir_pc;
-  assign ifu_redir_ftq_idx_o  = f2_self_redir_ftq_idx;
-  assign ifu_redir_cfi_off_o  = f2_self_redir_cfi_off;
-  assign ifu_redir_is_rvc_o   = f2_self_redir_is_rvc;
-  assign ifu_redir_cfi_type_o = f2_self_redir_cfi_type;
+  assign ext_flush = (br_redir_i.valid && br_redir_i.mispred) || trap_flush_i.flush_valid;
+  assign ic_kill_o = ext_flush || f2_self_redir || ifu_redir_valid_q;
+
+  assign ifu_redir_valid_o    = ifu_redir_valid_q;
+  assign ifu_redir_pc_o       = ifu_redir_pc_q;
+  assign ifu_redir_ftq_idx_o  = ifu_redir_ftq_idx_q;
+  assign ifu_redir_cfi_off_o  = ifu_redir_cfi_off_q;
+  assign ifu_redir_is_rvc_o   = ifu_redir_is_rvc_q;
+  assign ifu_redir_cfi_type_o = ifu_redir_cfi_type_q;
 
   logic unused_inputs;
   assign unused_inputs = &{
@@ -800,11 +809,19 @@ module core_ifu #(
     f0_ftq_fault_push  = 1'b0;
     f0_fault_entry     = '0;
 
+    // Drive pure combinational iTLB lookup straight from registered FTQ/xbuf flops
+    // (decoupled from ext_flush so ROB trap_flush / EX0 br_redir never enter iTLB!)
+    if (f0_do_hi_fetch) begin
+      itlb_req_valid_o = 1'b1;
+      itlb_req_vaddr_o = xbuf_hi_pc_q;
+    end else if (!f0_do_unc_w1 && f0_do_ftq) begin
+      itlb_req_valid_o = 1'b1;
+      itlb_req_vaddr_o = f0_ftq_va;
+    end
+
     if (!ext_flush) begin
       if (f0_do_hi_fetch) begin
         // Priority 1: Internal micro-fetch for upper 16b of taken straddling 32b insn
-        itlb_req_valid_o = 1'b1;
-        itlb_req_vaddr_o = xbuf_hi_pc_q;
         if (!ic_kill_o) begin
           if (itlb_fault_any) begin
             f0_hi_tlb_fault = 1'b1;
@@ -832,8 +849,6 @@ module core_ifu #(
         end
       end else if (f0_do_ftq) begin
         // Priority 3: Normal FTQ block fetch
-        itlb_req_valid_o = 1'b1;
-        itlb_req_vaddr_o = f0_ftq_va;
         if (!ic_kill_o) begin
           if (itlb_fault_any) begin
             // Drain any older in-flight I-Cache fetches to maintain strict FIFO order
@@ -899,22 +914,42 @@ module core_ifu #(
       unc_w1_pend_q     <= 1'b0;
       xbuf_valid_q      <= 1'b0;
       xbuf_need_fetch_q <= 1'b0;
-      xbuf_hi_issued_q  <= 1'b0;
-      xbuf_hi_ready_q   <= 1'b0;
-    end else if (ic_kill_o) begin
-      // Flush all speculative IFU state (both external flush and F2 self-redirect)
-      ic_meta_wr_q      <= 3'd0;
-      ic_meta_rd_q      <= 3'd0;
-      resp_wr_q         <= 3'd0;
-      resp_rd_q         <= 3'd0;
-      f2_hw_off_q       <= 2'd0;
-      unc_active_q      <= 1'b0;
-      unc_w1_pend_q     <= 1'b0;
-      xbuf_valid_q      <= 1'b0;
-      xbuf_need_fetch_q <= 1'b0;
-      xbuf_hi_issued_q  <= 1'b0;
-      xbuf_hi_ready_q   <= 1'b0;
+      xbuf_hi_issued_q     <= 1'b0;
+      xbuf_hi_ready_q      <= 1'b0;
+      ifu_redir_valid_q    <= 1'b0;
+      ifu_redir_pc_q       <= 32'd0;
+      ifu_redir_ftq_idx_q  <= {CORE_FTQ_W{1'b0}};
+      ifu_redir_cfi_off_q  <= 2'd0;
+      ifu_redir_is_rvc_q   <= 1'b0;
+      ifu_redir_cfi_type_q <= CFI_NONE;
     end else begin
+      if (ext_flush) begin
+        ifu_redir_valid_q <= 1'b0;
+      end else if (f2_self_redir) begin
+        ifu_redir_valid_q    <= 1'b1;
+        ifu_redir_pc_q       <= f2_self_redir_pc;
+        ifu_redir_ftq_idx_q  <= f2_self_redir_ftq_idx;
+        ifu_redir_cfi_off_q  <= f2_self_redir_cfi_off;
+        ifu_redir_is_rvc_q   <= f2_self_redir_is_rvc;
+        ifu_redir_cfi_type_q <= f2_self_redir_cfi_type;
+      end else begin
+        ifu_redir_valid_q <= 1'b0;
+      end
+
+      if (ic_kill_o) begin
+        // Flush all speculative IFU state (both external flush and F2 self-redirect)
+        ic_meta_wr_q      <= 3'd0;
+        ic_meta_rd_q      <= 3'd0;
+        resp_wr_q         <= 3'd0;
+        resp_rd_q         <= 3'd0;
+        f2_hw_off_q       <= 2'd0;
+        unc_active_q      <= 1'b0;
+        unc_w1_pend_q     <= 1'b0;
+        xbuf_valid_q      <= 1'b0;
+        xbuf_need_fetch_q <= 1'b0;
+        xbuf_hi_issued_q  <= 1'b0;
+        xbuf_hi_ready_q   <= 1'b0;
+      end else begin
       // 1. In-flight I-Cache metadata FIFO pointers
       if (ic_req_fire) begin
         ic_meta_wr_q <= ic_meta_wr_q + 3'd1;
@@ -972,8 +1007,9 @@ module core_ifu #(
         end else if (f0_hi_ic_fire) begin
           xbuf_hi_issued_q <= 1'b1;
         end
-        if (ic_rsp_is_hi) begin
-          xbuf_hi_ready_q <= 1'b1;
+          if (ic_rsp_is_hi) begin
+            xbuf_hi_ready_q <= 1'b1;
+          end
         end
       end
     end
@@ -991,8 +1027,10 @@ module core_ifu #(
         resp_q[resp_wr_q[1:0]] <= resp_push_data;
       end
       if (f0_ftq_unc_w0_fire) begin
-        unc_va_w1_q <= {f0_ftq_va[31:2] + 30'd1, 2'b00};
-        unc_pa_w1_q <= {itlb_rsp_paddr_i[31:2] + 30'd1, 2'b00};
+        // f0_ftq_need_unc_w1 guarantees va[4:2] != 3'b111 (same 32B line -> 3-bit increment,
+        // zero carry, cuts 6.0ns 30-bit ripple adder off u_itlb -> unc_pa_w1_q!)
+        unc_va_w1_q <= {f0_ftq_va[31:5],       f0_ftq_va[4:2] + 3'd1,       2'b00};
+        unc_pa_w1_q <= {itlb_rsp_paddr_i[31:5], itlb_rsp_paddr_i[4:2] + 3'd1, 2'b00};
         unc_meta_q  <= ic_req_meta;
       end
       if (ic_rsp_is_unc_w0_ok) begin

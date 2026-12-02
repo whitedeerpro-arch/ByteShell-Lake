@@ -99,7 +99,8 @@ module core_iq #(
                   (serial_allow_i && (payload_q[i].rob_idx == rob_head_idx_i));
       mdu_ok    = (payload_q[i].fu_cat != FU_MDU) || !mdu_busy_i;
 
-      req_mask[i] = valid_q[i] && !killed && rs1_woken[i] && rs2_woken[i] && serial_ok && mdu_ok;
+      // Decouple age-matrix selection from br_redir/trap_flush (gate do_issue at output: 0 IPC cost!)
+      req_mask[i] = valid_q[i] && rs1_woken[i] && rs2_woken[i] && serial_ok && mdu_ok;
     end
   end
 
@@ -132,7 +133,7 @@ module core_iq #(
   logic [DEPTH-1:0] barrier_mask;
   always_comb begin
     for (int i = 0; i < DEPTH; i = i + 1) begin
-      barrier_mask[i] = SERIAL_BARRIER && valid_q[i] && !entry_killed[i] && payload_q[i].is_serial;
+      barrier_mask[i] = SERIAL_BARRIER && valid_q[i] && payload_q[i].is_serial;
     end
   end
 
@@ -156,7 +157,7 @@ module core_iq #(
   );
 
   logic do_issue;
-  assign do_issue    = grant_valid && issue_ready_i;
+  assign do_issue    = grant_valid && issue_ready_i && !entry_killed[grant_idx];
   assign iss_valid_o = do_issue;
 
   always_comb begin

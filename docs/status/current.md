@@ -57,6 +57,58 @@
 | **`core_mdu` (`exec_slice`)** | **Full RTL-to-GDSII + 签核** | `7,031` / `50.5 kµm²` *(upgraded)* | 0 | `458.3 × 458.3 µm` (`0.21 mm²`, `42.0%`) | **`110.7 / 59.7 / 164.5 MHz`** *(Hold MET)* | Post-GRT SS `47.6 MHz` *(pre-booth)*, **FF Hold `+0.061 ns` MET** | **DRV=`0`**, **Magic `drc(full)=0`**, **Netgen LVS=`MATCH`**, **GDSII 已出** | [sky130_exec_slice_full-pnr.json](../../results/catalog/sky130_exec_slice_full-pnr.json) / [版图](../../results/plots/sky130_exec_slice_layout.png) |
 | **`core_icache`** | **Synth + 3-Corner STA + `place-grt`** | `11,170` / `131.3 kµm²` | **2× 2 KB** (`0.569 mm²`) | `1650 × 950 µm` (`1.568 mm²`, `52.0%`) | **`186.3 / 108.6 / 192.1 MHz`** *(3 角全 MET)* | Post-GRT SS **`52.5 MHz`**, **FF Hold `+0.104 ns` MET** | 2× 2KB 宏精确 `met3` 轨道对齐 + PDN + CTS + GRT 完成 | [sky130_icache_place-grt.json](../../results/catalog/sky130_icache_place-grt.json) / [版图](../../results/plots/sky130_icache_layout.png) |
 | **`core_cpu_asic_top` (`cpu_lite`, `BPU=0`)** | **Upgraded Yosys/ABC + 3-Corner STA** | `189,170` / `1.548 mm²` (`0` DRC-excl) | **4× 2 KB** (`1.138 mm²`, 总有源 `2.686 mm²`) | — | **`57.5 / 30.1 / 91.7 MHz`** *(Hold MET)* | — | 3 角 Post-Synth STA 完成 | [sky130_cpu_lite_synth-sta.json](../../results/catalog/sky130_cpu_lite_synth-sta.json) |
-| **`core_cpu_asic_top` (`cpu_full`, `BPU=1`)** | **Upgraded Yosys/ABC + 3-Corner STA + `floorplan-place`** | `257,870` / `2.081 mm²` (`0` DRC-excl) | **4× 2 KB + 4× 1 KB** (`1.901 mm²`, 总有源 `3.982 mm²`) | `3200 × 2400 µm` (`7.68 mm²`, `55.0%`) | **`60.1 / 31.4 / 95.4 MHz`** *(Hold MET)* | 335.9k 实例 + 8 宏合法布局 & PDN 完成（详布前需按 v1.1 路线做分层 4 宏拼装与去长链） | 8 颗 OpenRAM 宏精确落位 + 全核合法布局 DEF & 出图完成 | [sky130_cpu_full_floorplan-place.json](../../results/catalog/sky130_cpu_full_floorplan-place.json) / [版图](../../results/plots/sky130_cpu_full_layout.png) |
+| **`core_cpu_asic_top` (`cpu_full`, `BPU=1`)** | **Upgraded Yosys/ABC + 3-Corner STA + `floorplan-place`** | `257,870` / `2.081 mm²` (`0` DRC-excl) | **4× 2 KB + 4× 1 KB** (`1.901 mm²`, 总有源 `3.982 mm²`) | `3200 × 2400 µm` (`7.68 mm²`, `55.0%`) | **`60.1 / 31.4 / 95.4 MHz`** *(Hold MET)* | `Post-Place SS 14.8 MHz`（v1.0 平铺基线） | 8 颗 OpenRAM 宏精确落位 + 全核合法布局 DEF 完成 | [sky130_cpu_full_floorplan-place.json](../../results/catalog/sky130_cpu_full_floorplan-place.json) |
 
-> **v1.1 冲频与扩展路线图**：已完成只读深度调研（含全核关键路径逐门溯源、4 颗 `unithd` 定制高速标准单元 + 定制 RegFile 宏、以及上级目录 `../VSP` Packed-SIMD 与 `../ip/FPU_PROJECT` `Zfinx/Zhinx` 复用评估），见 [roadmap_v1_1_fmax_fpu_simd.md](../roadmap_v1_1_fmax_fpu_simd.md)。
+---
+
+## 5. v1.1 增量物理流、定制高速单元、全核冲频与可视化台账
+
+> 唯一机器可读真源：[v1_1_fmax_signoff.json](../../results/catalog/v1_1_fmax_signoff.json)、[inc_synth_benchmark.json](../../results/catalog/inc_synth_benchmark.json)、[inc_pnr_macro_proof.json](../../results/catalog/inc_pnr_macro_proof.json)、[custom_cells_sky130.json](../../results/catalog/custom_cells_sky130.json)、[sky130_ck_alu_full_pnr.json](../../results/catalog/sky130_ck_alu_full_pnr.json)、[difftest_v1_1_linux_1m.json](../../results/catalog/difftest_v1_1_linux_1m.json)。
+
+### 5.1 Track A：SHA-256 增量并行综合与 5 阶段 `.odb` 检查点 P&R（[run_incremental_flow.py](../../pnr/run_incremental_flow.py)）
+
+| 验证项 | 实测结果 | 对比基线加速 / 证据 |
+|---|---|---|
+| **冷启动 4 进程并行分层综合** (`core_cpu_asic_top`, `BPU=1`) | `145.6 s`（`31` 模块全未命中，`0` DRC 禁用单元） | 相对 v1.0 单进程平铺综合（`1621 s`）提速 **`11.13×`** |
+| **热增量单模块重建** (`core_alu` / `core_mdu`, `30/31` 命中) | **`23.8 s`** / **`28.9 s`** | 相对平铺提速 **`68.11×`** / **`56.13×`**（相对冷并行 `6.12×` / `5.04×`） |
+| **5 阶段 `.odb` 检查点续跑 + 硬宏导出回读** (`core_alu`) | `fp -> place -> cts -> grt -> drt`、`--from-stage cts --to-stage drt` 零重跑前置阶段、`--incremental-place` 耗时 `1.86 s` | **OpenROAD `DRV=0`**、**Magic `drc(full)=0`**、**Netgen LVS=`MATCH`**、导出 `.lef`/`.lib` OpenROAD 回读 `PASS` |
+
+### 5.2 Track B：SKY130A `unithd` 自研高速标准单元库 `sky130_ck_hs`（[lib/sky130_ck_hs/](../../lib/sky130_ck_hs/)）
+
+> 全 4 颗单元在 SKY130A `0.46 × 2.72 µm` (`unithd`) 网格上由 Magic 全定制版图，完成 **Magic `drc(full)=0`**、与 `sky130_fd_sc_hd` 行对接 `0` DRC、**Netgen LVS=`MATCH`**、Yosys SAT 形式等价 `PASS`，并以 `ngspice 47` 对 Magic PEX 后提取寄生网表执行 3 角（`TT / SS / FF`）`5×5` NLDM 特征化。版图总览：[sky130_ck_cells.png](../../results/plots/sky130_ck_cells.png)。
+
+| 定制单元 | 宽度 / 面积 / 晶体管 | SS (`80 ps / 15 fF`) 延时 | 对标 `sky130_fd_sc_hd` 单元 | SS 单元级提速 | 物理签核 |
+|---|---|---:|---|---:|---|
+| **`sky130_ck_mux4_4`** | `17.94 µm` (`48.80 µm²`, `28T`) | `0.328 ns` (data) / `0.381 ns` (sel) | `mux4_2` (`1.138 ns`) | **`3.47×`** | `DRC=0`, `LVS=MATCH` |
+| **`sky130_ck_xor2_4`** | `11.96 µm` (`32.53 µm²`, `24T`) | `0.260 ns` | `xor2_1` (`0.516 ns`) | **`1.98×`** | `DRC=0`, `LVS=MATCH` |
+| **`sky130_ck_fa_fast`** | `22.54 µm` (`61.31 µm²`, `44T`) | `0.279 ns` (`cin->cout`) / `0.515 ns` (`sum`) | `maj3_2` (`0.708 ns`) / `fa_1` (`0.967 ns`) | **`2.53×–3.46×`** | `DRC=0`, `LVS=MATCH` |
+| **`sky130_ck_dfxtp_fast`** | `23.92 µm` (`65.06 µm²`, `36T`) | `0.363 ns` (`clk->q + setup`) | `dfxtp_2` (`0.992 ns`) | **`2.73×`** | `DRC=0`, `LVS=MATCH` |
+| **混合单元烟测 PnR** (`ck_alu_mux_ff8`) | `144` 单元（含全 4 种定制单元 `80` 颗） | Post-Synth SS `306.5 MHz` / TT `569.1 MHz` | 纯 `hd` SS `160.6 MHz` / TT `300.6 MHz` | **`+90.8%`** *(Post-PnR SS `261.3 MHz` / TT `484.4 MHz`)* | **`DRV=0`, `DRC=0`, `LVS=MATCH`** |
+
+### 5.3 Track C：全核 `core_cpu_asic_top` (`BPU=1`) 10 轮关键路径修复与混合单元物理验证
+
+| 演进阶段 | Stdcells / 定制 `ck_hs` | Post-Synth **TT** (`25°C, 1.80V`) | Post-Synth **SS** (`100°C, 1.60V`) | Post-Synth **FF** (`-40°C, 1.95V`) | TT TNS (`ns`) | 三工具 + Linux 1M 实测 |
+|---|---:|---:|---:|---:|---:|---|
+| **v1.0 分层基线 (`hd` only)** | `307,093` / `0` | `45.4 MHz` | `22.7 MHz` | `75.3 MHz` | `-63,975.7` | Linux 1M `IPC 0.6662`, `diff_err=0` |
+| **v1.0 平铺升级参考 (`hd` only)** | `257,870` / `0` | `60.1 MHz` | `31.4 MHz` | `95.4 MHz` | `-103,017.4` | 同上 |
+| **C1 仅替换 `ck_hs`** | `306,054` / `6,893` | `45.6 MHz` | `23.0 MHz` | `75.6 MHz` | `-122,718.2` | 证明须先切跨模块反馈长链 |
+| **Pass #1** (Kogge-Stone + RF/EX2/BPU) | `309,252` / `7,524` | `71.0 MHz` | `36.7 MHz` | `107.7 MHz` | `-69,224.0` | Linux 1M `IPC 0.6567`, `diff_err=0` |
+| **Pass #2–#4** (`stlf_wb_q` + `mem_wkp_q` + `br_redir_q`) | `310,705` / `9,294` | `78.6–81.9 MHz` | `41.1–42.1 MHz` | `120.4–129.1 MHz` | `-57,668.7` | Linux 1M `IPC 0.6397`, VCS `x_errs=0` |
+| **Pass #5–#7** (`irq/trap/ifu_redir_q` + `sq_hd_buf_q` + 零 IPC 项) | `311,896` / `9,285` | `85.8 MHz` | `44.6 MHz` | `133.6 MHz` (`TNS=0`) | `-33,650.7` | Linux 1M `IPC 0.5616`, `br_acc 94.38%`, `diff_err=0` |
+| **Pass #8** (去 FTQ 零拍 `train_o` + BPU S2 并入 S3) | `308,823` / `18,877` | `104.3 MHz` | `54.9 MHz` | `164.9 MHz` (`TNS=0`) | `-1,596.5` | Linux 1M `IPC 0.5584`, `br_acc 94.32%`, VCS `x_errs=0` |
+| **Pass #9** (零 IPC：ROB `free_cnt/h0_ftq` + D$ 1D 位图 + SC S2 预加 + MemBlock 解耦) | `306,602` / `18,829` | `109.4 MHz` | `57.7 MHz` | `169.8 MHz` (`TNS=0`) | `-1,976.3` | Linux 1M 逐拍一致 (`1,790,948` cyc), `diff_err=0` |
+| **Pass #10 (v1.1 冻结 RTL)** (FTQ `s3_live/s2_live` 用 `comm_ptr_q`) | **`306,673` / `18,829`** | **`113.9 MHz`** (`2.51×` / `1.90×`) | **`58.0 MHz`** (`2.56×` / `1.85×`) | **`177.3 MHz`** (**`+2.36 ns` MET, `TNS=0`**) | **`-130.2`** (**降 `791×`**) | Verilator `0W` + **VCS `x_errs=0`** + **Linux 1M `IPC 0.5584, br_acc 94.32%, diff_err=0`** |
+
+- **有效吞吐率实测（`Fmax × IPC`）**：尽管 Pass #5–#8 流水线化带来了 `-16.2%` 的单核 Linux 1M IPC 代价（`0.6662 -> 0.5584`），但主频提升 **`+89.5%`（对 v1.0 平铺升级）至 `+150.9%`（对 v1.0 分层）**，实测真实 Linux 5.0 吞吐净增益 **`+58.9%` 至 `+110.3%`**；且 **3-Corner Hold 全部 `TNS = 0.0` MET**，全核 `14` 个子模块中已有 `10` 个达到 `>= 125 MHz TT`（`128–171 MHz`）。
+- **混合 `hd + ck_hs` 真实执行单元物理签核**：
+  - **`core_alu`**（`16× sky130_ck_mux4_4 + 15× sky130_ck_xor2_4` + Kogge-Stone `core_prefix_adder`，`1,221` 活跃单元，`13,626` 布线段，`185.1 × 185.1 µm`）：**OpenROAD DRT `DRV=0`**、**Magic `drc(full)=0`**、**Netgen LVS=`MATCH`**、硬宏 `.lef`/`.lib` OpenROAD 回读 `PASS`、Post-GRT SS `129.0 MHz` / Post-DRT OpenRCX max SPEF SS `59.7 MHz` (`FF Hold +0.603 ns MET`)，见 [sky130_inc_core_alu_layout.png](../../results/plots/sky130_inc_core_alu_layout.png)。
+  - **`core_mdu`**（`412× sky130_ck_dfxtp_fast + 63× sky130_ck_xor2_4` + Kogge-Stone）：**Post-CTS SS `63.2 MHz`** / **Post-GRT SS `60.7 MHz`**（较 v1.0 Post-GRT `47.6 MHz` 提升 **`+27.5%`**），**FF Hold `+0.056 ns` MET**。
+- **v1.1 分层整芯合法布局（`core_cpu_asic_top`, Pass #10）**：`3600 × 2850 µm = 10.26 mm²`（总有源 `5.284 mm²`，利用率 `54%`，`306,673` 标准单元 + `111,798` Tap/Decap + `8` OpenRAM 宏），**`100%` 保留 RTL 层次前缀**；**Post-Place SS（`repair_design`/CTS 之前）已从 v1.0 `14.8 MHz` 翻倍至 `30.4 MHz`**（`+105%`, `FF Hold +0.035 ns MET`）。
+
+### 5.4 Track D：子系统分色硅片版图与香山风格可层次展开 HTML 架构浏览器
+
+- **整芯子系统分色硅片版图**：[sky130_cpu_full_layout.png](../../results/plots/sky130_cpu_full_layout.png)（由 [render_real_layout.py](../../scripts/render_real_layout.py) `--color-mode subsystem` 解析真实 OpenROAD DEF 与 LEF 渲染；与交互式 HTML 架构图 1:1 配色：Frontend BPU/FTQ 天蓝 `108,672` + `4×1KB TAGE`、IFU/I$ 钴蓝 `26,461` + `2×2KB I$`、Midend 翠绿 `44,008`、Backend 琥珀 `68,477`、MemBlock 紫红 `59,032` + `2×2KB D$`）。
+- **细粒度单元与金属层微距版图**：[sky130_exec_slice_layout.png](../../results/plots/sky130_exec_slice_layout.png)、[sky130_exec_slice_detail.png](../../results/plots/sky130_exec_slice_detail.png)（Magic `.mag` 50×50 µm 掩膜级微距）、[sky130_icache_layout.png](../../results/plots/sky130_icache_layout.png)、[sky130_inc_core_alu_layout.png](../../results/plots/sky130_inc_core_alu_layout.png)、[sky130_ck_cells.png](../../results/plots/sky130_ck_cells.png)。
+- **香山风格可层次展开交互式架构浏览器**：[corekernel_arch_interactive.html](../../docs/figures/corekernel_arch_interactive.html)（含 L0 SoC / L1 流水线 / L2 Frontend BPU / L2 Backend & MemBlock 四层可钻取交互视图，配套静态 SVG：[arch_l0_soc_top.svg](../../docs/figures/arch_l0_soc_top.svg)、[arch_l1_cpu_pipeline.svg](../../docs/figures/arch_l1_cpu_pipeline.svg)、[arch_l2_frontend_bpu.svg](../../docs/figures/arch_l2_frontend_bpu.svg)、[arch_l2_backend_memblock.svg](../../docs/figures/arch_l2_backend_memblock.svg)，由 [gen_arch_diagrams.py](../../scripts/gen_arch_diagrams.py) 生成）。
+
+> **v1.2 冲刺 `200 MHz TT` 诚实评估**：实测 SKY130A OpenRAM 自身并非瓶颈（2KB 宏 `.lib` 最小周期 `1.956 ns` = `511 MHz TT`，1KB 宏 `1.791 ns` = `558 MHz TT`）；在 130 nm `sky130_fd_sc_hd`（单级 FO4 约 `~220 ps TT`）上，v1.1 已将 2-Wide OoO 全核推至 `113.9 MHz TT / 58.0 MHz SS / 177.3 MHz FF`。继续向 `160–200 MHz TT` 演进需在 v1.2 推进：（1）全核 4 宏分层详布与 `repair_design` 消除 Yosys ABC 线性 `buf_2` 链（实测单条 `head_q` 链即占 `3.7 ns TT`）；（2）切分 `sky130_fd_sc_hs` 更大驱动高速库并补齐 `dfrtp_fast`（带复位高速触发器）；（3）将 I$/D$ Tag 与 PRF 拆分为低扇出多 Bank 定制阵列。详情见 [roadmap_v1_1_fmax_fpu_simd.md](../roadmap_v1_1_fmax_fpu_simd.md)。

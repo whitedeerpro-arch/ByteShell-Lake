@@ -196,15 +196,25 @@ module core_rename (
   assign disp_valid_o = {can_disp1, can_disp0};
   assign dec_ready_o  = {can_disp1, can_disp0};
 
-  // Live ready helper (combinational wakeup + CDB WB bypass into newly renamed ops)
+  // Live ready helpers:
+  // - busy_live_disp uses ONLY registered busy_q + FF-driven wkp_valid_i (severs CDB/MemBlock
+  //   combinational path from Rename -> IQ enqueue; MemBlock pipelined mem_wkp_valid_q catches
+  //   any load completing on the dispatch cycle 1 cycle later in IQ!)
+  // - busy_live also folds cdb_wb_i strictly for sequential busy_q update.
+  logic [CORE_PRF_ENTRIES-1:0] busy_live_disp;
   logic [CORE_PRF_ENTRIES-1:0] busy_live;
   always_comb begin
-    busy_live = busy_q;
-    busy_live[0] = 1'b0;
+    busy_live_disp    = busy_q;
+    busy_live_disp[0] = 1'b0;
     for (int c = 0; c < 3; c = c + 1) begin
       if (wkp_valid_i[c] && (wkp_pd_i[c] != {CORE_PRF_W{1'b0}})) begin
-        busy_live[wkp_pd_i[c]] = 1'b0;
+        busy_live_disp[wkp_pd_i[c]] = 1'b0;
       end
+    end
+
+    busy_live    = busy_live_disp;
+    busy_live[0] = 1'b0;
+    for (int c = 0; c < 3; c = c + 1) begin
       if (cdb_wb_i[c].valid && cdb_wb_i[c].rd_en && (cdb_wb_i[c].pd != {CORE_PRF_W{1'b0}})) begin
         busy_live[cdb_wb_i[c].pd] = 1'b0;
       end
@@ -235,8 +245,8 @@ module core_rename (
     old_pd0 = need_rd0 ? srat_q[dec_i[0].rd] : {CORE_PRF_W{1'b0}};
     ps1_0   = dec_i[0].rs1_en ? srat_q[dec_i[0].rs1] : {CORE_PRF_W{1'b0}};
     ps2_0   = dec_i[0].rs2_en ? srat_q[dec_i[0].rs2] : {CORE_PRF_W{1'b0}};
-    rdy1_0  = !dec_i[0].rs1_en || !busy_live[ps1_0];
-    rdy2_0  = !dec_i[0].rs2_en || !busy_live[ps2_0];
+    rdy1_0  = !dec_i[0].rs1_en || !busy_live_disp[ps1_0];
+    rdy2_0  = !dec_i[0].rs2_en || !busy_live_disp[ps2_0];
 
     // Intra-pair RAW & WAW forwarding for Slot 1
     if (can_disp0 && need_rd0 && dec_i[1].rs1_en && (dec_i[1].rs1 == dec_i[0].rd)) begin
@@ -244,7 +254,7 @@ module core_rename (
       rdy1_1 = 1'b0;
     end else begin
       ps1_1  = dec_i[1].rs1_en ? srat_q[dec_i[1].rs1] : {CORE_PRF_W{1'b0}};
-      rdy1_1 = !dec_i[1].rs1_en || !busy_live[ps1_1];
+      rdy1_1 = !dec_i[1].rs1_en || !busy_live_disp[ps1_1];
     end
 
     if (can_disp0 && need_rd0 && dec_i[1].rs2_en && (dec_i[1].rs2 == dec_i[0].rd)) begin
@@ -252,7 +262,7 @@ module core_rename (
       rdy2_1 = 1'b0;
     end else begin
       ps2_1  = dec_i[1].rs2_en ? srat_q[dec_i[1].rs2] : {CORE_PRF_W{1'b0}};
-      rdy2_1 = !dec_i[1].rs2_en || !busy_live[ps2_1];
+      rdy2_1 = !dec_i[1].rs2_en || !busy_live_disp[ps2_1];
     end
 
     if (can_disp0 && need_rd0 && need_rd1 && (dec_i[1].rd == dec_i[0].rd)) begin

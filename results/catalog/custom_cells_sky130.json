@@ -1,0 +1,260 @@
+{
+  "library": "sky130_ck_hs",
+  "pdk": "sky130A (unithd 0.46 x 2.72 um row grid, L=0.15 um BSIM4 sky130_fd_pr__nfet_01v8 & pfet_01v8)",
+  "characterization_method": "Real ngspice 47 BSIM4 transient simulation on Magic post-layout PEX extracted netlists (ad/as/pd/ps + parasitic C), 5x5 NLDM tables across TT/SS/FF",
+  "signoff_summary": {
+    "all_cells_magic_drc_full": 0,
+    "row_abutment_drc_vs_sky130_fd_sc_hd": 0,
+    "all_cells_netgen_lvs": "MATCH",
+    "liberty_validated_yosys_and_opensta": true,
+    "yosys_formal_equiv_rtl_vs_techmap": "PASS"
+  },
+  "artifacts": {
+    "spice": "lib/sky130_ck_hs/spice/sky130_ck_hs.spice",
+    "lef": "lib/sky130_ck_hs/lef/sky130_ck_hs.lef",
+    "gds": "lib/sky130_ck_hs/gds/sky130_ck_hs.gds",
+    "mag_dir": "lib/sky130_ck_hs/mag/",
+    "verilog": "lib/sky130_ck_hs/verilog/sky130_ck_hs.v",
+    "yosys_techmap": "syn/sky130_ck_map.v",
+    "lib_tt": "lib/sky130_ck_hs/lib/sky130_ck_hs__tt_025C_1v80.lib",
+    "lib_ss": "lib/sky130_ck_hs/lib/sky130_ck_hs__ss_100C_1v60.lib",
+    "lib_ff": "lib/sky130_ck_hs/lib/sky130_ck_hs__ff_n40C_1v95.lib",
+    "layout_plot": "results/plots/sky130_ck_cells.png"
+  },
+  "cells": {
+    "sky130_ck_mux4_4": {
+      "topology": "2-stage complementary transmission-gate 4:1 MUX + local S0/S1 inv + 2x/4x output buffer (SVT pfet_01v8/nfet_01v8)",
+      "width_um": 17.94,
+      "height_um": 2.72,
+      "sites": 39,
+      "area_um2": 48.7968,
+      "transistors": 28,
+      "magic_drc_full": 0,
+      "netgen_lvs": "MATCH",
+      "pin_cap_pf_ss": {
+        "A0": 0.013505,
+        "A1": 0.013505,
+        "A2": 0.013505,
+        "A3": 0.013505,
+        "S0": 0.005074,
+        "S1": 0.003638
+      },
+      "timing_at_80ps_15fF": {
+        "tt_025C_1v80_data": {
+          "rise_ns": 0.168,
+          "fall_ns": 0.1488,
+          "worst_ns": 0.168
+        },
+        "ss_100C_1v60_data": {
+          "rise_ns": 0.328,
+          "fall_ns": 0.2844,
+          "worst_ns": 0.328
+        },
+        "ss_100C_1v60_sel": {
+          "rise_ns": 0.381,
+          "fall_ns": 0.3645,
+          "worst_ns": 0.381
+        },
+        "ff_n40C_1v95_data": {
+          "rise_ns": 0.0949,
+          "fall_ns": 0.0952,
+          "worst_ns": 0.0952
+        }
+      },
+      "baseline_hd_cell": "sky130_fd_sc_hd__mux4_2",
+      "baseline_hd_ss_80ps_15fF": {
+        "area_um2": 22.5216,
+        "rise_ns": 0.5769,
+        "fall_ns": 1.1383,
+        "worst_ns": 1.1383
+      },
+      "ss_speedup_x": 3.47
+    },
+    "sky130_ck_xor2_4": {
+      "topology": "2x A/B inverters + 2x complementary TG-XNOR + 4x output inverter (SVT pfet_01v8/nfet_01v8)",
+      "width_um": 11.96,
+      "height_um": 2.72,
+      "sites": 26,
+      "area_um2": 32.5312,
+      "transistors": 24,
+      "magic_drc_full": 0,
+      "netgen_lvs": "MATCH",
+      "pin_cap_pf_ss": {
+        "A": 0.006473,
+        "B": 0.008799
+      },
+      "timing_at_80ps_15fF": {
+        "tt_025C_1v80": {
+          "rise_ns": 0.1263,
+          "fall_ns": 0.142,
+          "worst_ns": 0.142
+        },
+        "ss_100C_1v60": {
+          "rise_ns": 0.2217,
+          "fall_ns": 0.2601,
+          "worst_ns": 0.2601
+        },
+        "ff_n40C_1v95": {
+          "rise_ns": 0.081,
+          "fall_ns": 0.0905,
+          "worst_ns": 0.0905
+        }
+      },
+      "baseline_hd_cell": "sky130_fd_sc_hd__xor2_1",
+      "baseline_hd_ss_80ps_15fF": {
+        "area_um2": 8.7584,
+        "rise_ns": 0.5156,
+        "fall_ns": 0.385,
+        "worst_ns": 0.5156
+      },
+      "ss_speedup_x": 1.98
+    },
+    "sky130_ck_fa_fast": {
+      "topology": "28T static CMOS Mirror Full Adder (2x COUT_B carry stage + 3x COUT inv + 1x SUM_B + 2x SUM inv, SVT pfet_01v8/nfet_01v8)",
+      "width_um": 22.54,
+      "height_um": 2.72,
+      "sites": 49,
+      "area_um2": 61.3088,
+      "transistors": 44,
+      "magic_drc_full": 0,
+      "netgen_lvs": "MATCH",
+      "pin_cap_pf_ss": {
+        "A": 0.01148,
+        "B": 0.010612,
+        "CIN": 0.00699
+      },
+      "timing_at_80ps_15fF": {
+        "tt_025C_1v80_cin_cout": {
+          "rise_ns": 0.1166,
+          "fall_ns": 0.1499,
+          "worst_ns": 0.1499
+        },
+        "ss_100C_1v60_cin_cout": {
+          "rise_ns": 0.2266,
+          "fall_ns": 0.2793,
+          "worst_ns": 0.2793
+        },
+        "ss_100C_1v60_cin_sum": {
+          "rise_ns": 0.4814,
+          "fall_ns": 0.5151,
+          "worst_ns": 0.5151
+        },
+        "ff_n40C_1v95_cin_cout": {
+          "rise_ns": 0.0722,
+          "fall_ns": 0.0985,
+          "worst_ns": 0.0985
+        }
+      },
+      "baseline_hd_maj3_2_ss_80ps_15fF": {
+        "area_um2": 11.2608,
+        "rise_ns": 0.4563,
+        "fall_ns": 0.7075,
+        "worst_ns": 0.7075
+      },
+      "baseline_hd_fa_1_ss_80ps_15fF": {
+        "area_um2": 20.0192,
+        "rise_ns": 0.4401,
+        "fall_ns": 0.9665,
+        "worst_ns": 0.9665
+      },
+      "ss_speedup_vs_maj3_2_x": 2.53,
+      "ss_speedup_vs_fa_1_x": 3.46
+    },
+    "sky130_ck_dfxtp_fast": {
+      "topology": "Strong-drive TG Master-Slave DFF (2x local clk buf + 2x forward inv + 2x slave TG + weak keepers + decoupled 4x Q inv, SVT)",
+      "width_um": 23.92,
+      "height_um": 2.72,
+      "sites": 52,
+      "area_um2": 65.0624,
+      "transistors": 36,
+      "magic_drc_full": 0,
+      "netgen_lvs": "MATCH",
+      "pin_cap_pf_ss": {
+        "CLK": 0.004401,
+        "D": 0.008456
+      },
+      "timing_at_80ps_15fF": {
+        "tt_025C_1v80": {
+          "clk_q_rise_ns": 0.1395,
+          "clk_q_fall_ns": 0.148,
+          "clk_q_worst_ns": 0.148,
+          "setup_worst_ns": 0.08,
+          "hold_worst_ns": 0.06,
+          "clk_q_plus_setup_ns": 0.228
+        },
+        "ss_100C_1v60": {
+          "clk_q_rise_ns": 0.2553,
+          "clk_q_fall_ns": 0.2832,
+          "clk_q_worst_ns": 0.2832,
+          "setup_worst_ns": 0.08,
+          "hold_worst_ns": 0.06,
+          "clk_q_plus_setup_ns": 0.3632
+        },
+        "ff_n40C_1v95": {
+          "clk_q_rise_ns": 0.0746,
+          "clk_q_fall_ns": 0.0814,
+          "clk_q_worst_ns": 0.0814,
+          "setup_worst_ns": 0.08,
+          "hold_worst_ns": 0.02,
+          "clk_q_plus_setup_ns": 0.1613
+        }
+      },
+      "baseline_hd_cell": "sky130_fd_sc_hd__dfxtp_2",
+      "baseline_hd_ss_80ps_15fF": {
+        "area_um2": 21.2704,
+        "rise_ns": 0.7162,
+        "fall_ns": 0.6534,
+        "worst_ns": 0.7162,
+        "setup_ns": 0.2758,
+        "clk_q_plus_setup_ns": 0.992
+      },
+      "ss_clk_q_plus_setup_speedup_x": 2.73
+    }
+  },
+  "mixed_cell_openroad_smoke_test": {
+    "test_module": "ck_alu_mux_ff8",
+    "target_period_ns": 2.5,
+    "baseline_hd_only": {
+      "total_cells": 195,
+      "stdcell_area_um2": 1966.89,
+      "custom_cell_counts": {
+        "sky130_ck_mux4_4": 0,
+        "sky130_ck_xor2_4": 0,
+        "sky130_ck_fa_fast": 0,
+        "sky130_ck_dfxtp_fast": 0
+      },
+      "tt_wns_ns": -0.8263,
+      "tt_fmax_mhz": 300.6,
+      "ss_wns_ns": -3.7256,
+      "ss_fmax_mhz": 160.6,
+      "ff_hold_wns_ns": 0.184
+    },
+    "mixed_hd_plus_ck_hs": {
+      "total_cells": 144,
+      "stdcell_area_um2": 5270.05,
+      "custom_cell_counts": {
+        "sky130_ck_mux4_4": 8,
+        "sky130_ck_xor2_4": 12,
+        "sky130_ck_fa_fast": 17,
+        "sky130_ck_dfxtp_fast": 43
+      },
+      "tt_wns_ns": 0.7427,
+      "tt_fmax_mhz": 569.1,
+      "ss_wns_ns": -0.7631,
+      "ss_fmax_mhz": 306.5,
+      "ff_hold_wns_ns": -0.0186
+    },
+    "mixed_pnr_signoff": {
+      "openroad_drt_drvs": 0,
+      "magic_drc_total": 0,
+      "netgen_lvs": "MATCH",
+      "gds_exists": true,
+      "post_pnr_ss_wns_ns": -1.3272,
+      "post_pnr_ss_fmax_mhz": 261.3,
+      "post_pnr_tt_wns_ns": 0.4357,
+      "post_pnr_tt_fmax_mhz": 484.4,
+      "post_pnr_ff_hold_wns_ns": 0.0603
+    },
+    "ss_fmax_speedup_pct": 90.8
+  }
+}

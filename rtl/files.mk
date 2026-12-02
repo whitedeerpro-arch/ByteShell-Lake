@@ -12,6 +12,7 @@ RTL_COMMON := \
 	rtl/common/core_skid_buf.sv \
 	rtl/common/core_sync_fifo.sv \
 	rtl/common/core_age_select.sv \
+	rtl/common/core_prefix_adder.sv \
 	rtl/sram/core_sram_1rw1r_wrap.sv
 
 RTL_M0_SMOKE := \

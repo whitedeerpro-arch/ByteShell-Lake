@@ -154,6 +154,13 @@ module core_csr #(
   assign sfence_illegal_o = (priv_q < PRIV_S) || ((priv_q == PRIV_S) && mstatus_q[MSTATUS_TVM_BIT]);
   assign wfi_illegal_o    = (priv_q < PRIV_M) && mstatus_q[MSTATUS_TW_BIT];
 
+  // Registered interrupt pending export (1-cycle pipeline cuts external irq_*_i and
+  // mstatus/mie/mideleg/priv combinational fanout out of u_rob -> trap_flush -> whole chip;
+  // cleared on any trap/MRET/SRET/CSR-write so stale IRQ can never double-fire!)
+  logic       irq_pending_q;
+  logic [3:0] irq_cause_q;
+  logic       irq_to_s_q;
+
   // Live CSR export
   always_comb begin
     csr_live_o             = '0;
@@ -166,9 +173,9 @@ module core_csr #(
     csr_live_o.tvm         = mstatus_q[MSTATUS_TVM_BIT];
     csr_live_o.tw          = mstatus_q[MSTATUS_TW_BIT];
     csr_live_o.tsr         = mstatus_q[MSTATUS_TSR_BIT];
-    csr_live_o.irq_pending = irq_pending;
-    csr_live_o.irq_cause   = irq_cause;
-    csr_live_o.irq_to_s    = irq_to_s;
+    csr_live_o.irq_pending = irq_pending_q;
+    csr_live_o.irq_cause   = irq_cause_q;
+    csr_live_o.irq_to_s    = irq_to_s_q;
   end
 
   // CSR Read + Legality Check
@@ -298,11 +305,22 @@ module core_csr #(
       satp_q          <= 32'd0;
       mcycle_q        <= 64'd0;
       minstret_q      <= 64'd0;
+      irq_pending_q   <= 1'b0;
+      irq_cause_q     <= 4'd0;
+      irq_to_s_q      <= 1'b0;
       for (int i = 0; i < 4; i = i + 1)  pmpcfg_q[i]  <= 32'd0;
       for (int i = 0; i < 16; i = i + 1) pmpaddr_q[i] <= 32'd0;
     end else begin
       if (!mcountinhibit_q[0]) mcycle_q   <= mcycle_q + 64'd1;
       if (!mcountinhibit_q[2]) minstret_q <= minstret_q + {62'd0, retire_cnt_i};
+
+      if (trap_valid_i || mret_valid_i || sret_valid_i || csr_do_write) begin
+        irq_pending_q <= 1'b0;
+      end else begin
+        irq_pending_q <= irq_pending;
+        irq_cause_q   <= irq_cause;
+        irq_to_s_q    <= irq_to_s;
+      end
 
       if (trap_valid_i) begin
         if (trap_to_s) begin

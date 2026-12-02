@@ -80,19 +80,82 @@ module core_mdu (
 
   // Combinational final outputs for MUL2 and final cycle of DIV
   logic [63:0] mul_final;
+  logic        mul_final_cout_unused;
   logic [31:0] mul_res;
   logic [31:0] div_res;
   logic        done_mul;
   logic        done_div;
 
-  assign mul_final = mul_sum_a_q + mul_sum_b_q;
-  assign mul_res   = (op_q == MDU_MUL) ? mul_final[31:0] : mul_final[63:32];
+  // 64-bit Kogge-Stone CPA for MUL2 final sum
+  core_prefix_adder #(.WIDTH(64)) u_mul_final_add (
+    .a_i    (mul_sum_a_q),
+    .b_i    (mul_sum_b_q),
+    .cin_i  (1'b0),
+    .sum_o  (mul_final),
+    .cout_o (mul_final_cout_unused)
+  );
+  assign mul_res = (op_q == MDU_MUL) ? mul_final[31:0] : mul_final[63:32];
+
+  // Precomputed 64-bit Kogge-Stone sums for MUL1 stage & 33-bit Kogge-Stone subtractor for DIV
+  logic [63:0] mul1_term00, mul1_term01, mul1_term10, mul1_term11;
+  logic [63:0] mul1_sum_a, mul1_sum_b;
+  logic        mul1_ca_unused, mul1_cb_unused;
+  logic [32:0] div_rem_shift;
+  logic [32:0] div_diff;
+  logic        div_sub_cout_unused;
+
+  assign mul1_term00 = {{30{p00_q[33]}}, p00_q};
+  assign mul1_term01 = {{14{p01_q[33]}}, p01_q, 16'd0};
+  assign mul1_term10 = {{14{p10_q[33]}}, p10_q, 16'd0};
+  assign mul1_term11 = {p11_q[31:0], 32'd0};
+
+  core_prefix_adder #(.WIDTH(64)) u_mul1_add_a (
+    .a_i    (mul1_term00),
+    .b_i    (mul1_term11),
+    .cin_i  (1'b0),
+    .sum_o  (mul1_sum_a),
+    .cout_o (mul1_ca_unused)
+  );
+
+  core_prefix_adder #(.WIDTH(64)) u_mul1_add_b (
+    .a_i    (mul1_term01),
+    .b_i    (mul1_term10),
+    .cin_i  (1'b0),
+    .sum_o  (mul1_sum_b),
+    .cout_o (mul1_cb_unused)
+  );
+
+  assign div_rem_shift = {div_rem_q, div_quo_q[31]};
+  core_prefix_adder #(.WIDTH(33)) u_div_sub (
+    .a_i    (div_rem_shift),
+    .b_i    (~{1'b0, div_den_q}),
+    .cin_i  (1'b1),
+    .sum_o  (div_diff),
+    .cout_o (div_sub_cout_unused)
+  );
+
+  logic [31:0] div_q_neg, div_r_neg;
+  logic        div_qn_cout_unused, div_rn_cout_unused;
+  core_prefix_adder #(.WIDTH(32)) u_div_q_neg (
+    .a_i    (~div_quo_q),
+    .b_i    (32'd0),
+    .cin_i  (1'b1),
+    .sum_o  (div_q_neg),
+    .cout_o (div_qn_cout_unused)
+  );
+  core_prefix_adder #(.WIDTH(32)) u_div_r_neg (
+    .a_i    (~div_rem_q),
+    .b_i    (32'd0),
+    .cin_i  (1'b1),
+    .sum_o  (div_r_neg),
+    .cout_o (div_rn_cout_unused)
+  );
 
   always_comb begin
     logic [31:0] q_signed;
     logic [31:0] r_signed;
-    q_signed = div_neg_q_q ? (~div_quo_q + 32'd1) : div_quo_q;
-    r_signed = div_neg_r_q ? (~div_rem_q + 32'd1) : div_rem_q;
+    q_signed = div_neg_q_q ? div_q_neg : div_quo_q;
+    r_signed = div_neg_r_q ? div_r_neg : div_rem_q;
     if (div_special_q) begin
       div_res = div_special_res_q;
     end else if (op_q == MDU_DIV || op_q == MDU_DIVU) begin
@@ -105,8 +168,8 @@ module core_mdu (
   assign done_mul = (state_q == ST_MDU_MUL2) && !kill_active;
   assign done_div = (state_q == ST_MDU_DIV) && (div_cnt_q == 6'd0) && !kill_active;
 
-  // 1-cycle-early wakeup broadcast
-  assign wkp_valid_o = !kill_active && rd_en_q && (pd_q != {CORE_PRF_W{1'b0}}) &&
+  // 1-cycle-early wakeup broadcast (purely from registered state_q/pd_q; decoupled from br_redir!)
+  assign wkp_valid_o = rd_en_q && (pd_q != {CORE_PRF_W{1'b0}}) &&
                        ((state_q == ST_MDU_MUL1) || ((state_q == ST_MDU_DIV) && (div_cnt_q == 6'd1)));
   assign wkp_pd_o    = pd_q;
 
@@ -223,27 +286,18 @@ module core_mdu (
       end
 
       ST_MDU_MUL1: begin
-        logic signed [63:0] term00, term01, term10, term11;
-        term00      = {{30{p00_q[33]}}, p00_q};
-        term01      = {{14{p01_q[33]}}, p01_q, 16'd0};
-        term10      = {{14{p10_q[33]}}, p10_q, 16'd0};
-        term11      = {p11_q[31:0], 32'd0};
-        mul_sum_a_q <= $unsigned(term00 + term11);
-        mul_sum_b_q <= $unsigned(term01 + term10);
+        mul_sum_a_q <= mul1_sum_a;
+        mul_sum_b_q <= mul1_sum_b;
       end
 
       ST_MDU_DIV: begin
         if (div_cnt_q != 6'd0) begin
           if (!div_special_q) begin
-            logic [32:0] rem_shift;
-            logic [32:0] diff;
-            rem_shift = {div_rem_q, div_quo_q[31]};
-            diff      = rem_shift - {1'b0, div_den_q};
-            if (!diff[32]) begin
-              div_rem_q <= diff[31:0];
+            if (!div_diff[32]) begin
+              div_rem_q <= div_diff[31:0];
               div_quo_q <= {div_quo_q[30:0], 1'b1};
             end else begin
-              div_rem_q <= rem_shift[31:0];
+              div_rem_q <= div_rem_shift[31:0];
               div_quo_q <= {div_quo_q[30:0], 1'b0};
             end
           end
@@ -254,5 +308,9 @@ module core_mdu (
       default: begin end
     endcase
   end
+
+  logic unused_ok;
+  assign unused_ok = &{1'b0, mul_final_cout_unused, mul1_ca_unused, mul1_cb_unused,
+                       div_sub_cout_unused, div_qn_cout_unused, div_rn_cout_unused};
 
 endmodule
