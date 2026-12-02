@@ -112,3 +112,25 @@
 - **香山风格可层次展开交互式架构浏览器**：[corekernel_arch_interactive.html](../../docs/figures/corekernel_arch_interactive.html)（含 L0 SoC / L1 流水线 / L2 Frontend BPU / L2 Backend & MemBlock 四层可钻取交互视图，配套静态 SVG：[arch_l0_soc_top.svg](../../docs/figures/arch_l0_soc_top.svg)、[arch_l1_cpu_pipeline.svg](../../docs/figures/arch_l1_cpu_pipeline.svg)、[arch_l2_frontend_bpu.svg](../../docs/figures/arch_l2_frontend_bpu.svg)、[arch_l2_backend_memblock.svg](../../docs/figures/arch_l2_backend_memblock.svg)，由 [gen_arch_diagrams.py](../../scripts/gen_arch_diagrams.py) 生成）。
 
 > **v1.2 冲刺 `200 MHz TT` 诚实评估**：实测 SKY130A OpenRAM 自身并非瓶颈（2KB 宏 `.lib` 最小周期 `1.956 ns` = `511 MHz TT`，1KB 宏 `1.791 ns` = `558 MHz TT`）；在 130 nm `sky130_fd_sc_hd`（单级 FO4 约 `~220 ps TT`）上，v1.1 已将 2-Wide OoO 全核推至 `113.9 MHz TT / 58.0 MHz SS / 177.3 MHz FF`。继续向 `160–200 MHz TT` 演进需在 v1.2 推进：（1）全核 4 宏分层详布与 `repair_design` 消除 Yosys ABC 线性 `buf_2` 链（实测单条 `head_q` 链即占 `3.7 ns TT`）；（2）切分 `sky130_fd_sc_hs` 更大驱动高速库并补齐 `dfrtp_fast`（带复位高速触发器）；（3）将 I$/D$ Tag 与 PRF 拆分为低扇出多 Bank 定制阵列。详情见 [roadmap_v1_1_fmax_fpu_simd.md](../roadmap_v1_1_fmax_fpu_simd.md)。
+
+---
+
+## 6. v1.2 SKY130A Route B（`sky130_fd_sc_hs` 12T + Plan C 信号流 + CTS/GRT）实测台账（`sky130-o2` 分支）
+
+> 唯一机器可读真源：[v1_2_sky130_route_b.json](../../results/catalog/v1_2_sky130_route_b.json)；v1.1 基线已冻结于 `main` 标签 `v1.1-sky130-freeze`（`82baa1e`）。以下全部 3-Corner STA 均施加 `0.15 ns` Setup / `0.05 ns` Hold 时钟不确定度与保守 OpenRAM 降额（`1.85×` SS / `1.00×` TT / `0.65×` FF），严格区分 Post-Synth、Post-Repair、Post-CTS 与 Post-GRT。
+
+- **功能与零 IPC 损失验证（`11ade3f` 最终 RTL）**：
+  - Verilator 4.028 `-Wall` **0 告警**；裸机锁步（`iss_smoke` `563` cyc、`priv_sv32_test` `2,273` cyc、`ooo_stress` `23,466` cyc / `IPC 0.8193`）与 **Verilator `--x-initial unique`** 全通过（`diff_err=0`）；
+  - **Linux 5.0 1M 锁步 RVFI Diff-Test**：**`1,789,547` cyc（`IPC 0.5588`，`br_acc 94.27%`，`MPKI 10.83`，`diff_err=0`）**，比 v1.1 冻结基线（`1,790,948` cyc）还快 `1,401` 拍（零 IPC 代价）；Wave A+B 已通过 Synopsys VCS 2018.09 4-State `x_errs=0`。
+
+| 阶段 / 构型 | StdCell 数量 / 面积 | 物理布局与绕线状态 | TT (`25°C, 1.80V`) | SS (`100°C, 1.60V`, SRAM `1.85×`) | FF (`-40°C, 1.95V`, SRAM `0.65×`) | 3-Corner Hold |
+|---|---:|---|---:|---:|---:|---|
+| **v1.1 Freeze (`hd+ck`, Post-Synth)** | `306,673` / `3.3827 mm²` | — | `113.9 MHz` | `58.0 MHz` | `177.3 MHz` | 全角 MET |
+| **v1.2 Compact `hd` 9T (Post-Synth, `T=6.5ns`)** | `254,986` / **`2.1912 mm²` (-35.2%)** | `0` DRC-excl, `0` `buf_1` | **`141.4 MHz`** (`-0.572 ns`) | **`70.4 MHz`** (`+21.4%`) | `225.8 MHz` (`TNS=0`) | 全角 MET (`+0.143 ns` FF) |
+| **v1.2 Route B `hs` 12T (Post-Synth, `T=5.0ns`)** | `242,906` / **`2.9560 mm²` (-12.6%)** | 剪枝 `3,241` 死输出位，`0` DRC-excl | **`188.5 MHz`** (`-0.304 ns`, TNS `-29.5 ns`) | **`107.1 MHz`** (`+84.7%`) | `288.6 MHz` (`TNS=0`) | 全角 MET (`+0.113 ns` FF) |
+| **v1.2 Route B Plan C (Post-Place, `met2` RC)** | `242,906` | `3250×2950 µm` (`9.59 mm²`), 8 宏, `PDN-0042/0040=0` | `103.7 MHz` (`-4.647 ns`) | `55.2 MHz` | — | FF Hold `+0.107 ns` MET |
+| **v1.2 Route B Plan C (Post-`repair_design`)** | `245,516` / `4.3513 mm²` (行利用率 `60.1%`) | +`2,530` buf, `119k` resize, 仅 `1` 条 `>4mm` 长线, 位移 `2.9 µm` | `148.0 MHz` (`-1.758 ns`) | `87.6 MHz` | — | FF Hold `+0.106 ns` MET |
+| **v1.2 Route B Plan C (Post-CTS, `met4` 平衡树)** | `+5,738` CTS / `+1,550` hold | 树深 `11–18`, `check_placement=0`, 位移 `0.1 µm` | **`160.07 MHz`** (`-1.247 ns`) | **`93.43 MHz`** | **`240.32 MHz`** (`TNS=0`) | **全角 `TNS=0` MET** (`+0.079 / +0.137 / +0.052 ns`) |
+| **v1.2 Route B Plan C (Post-GRT, 真实 3D 绕线 RC)** | `250,030` 线网 (`5,739` 时钟网) | `1.66M` 通孔, 线长 `26.71 m`, 总金属利用率 **`41.24%`** (`met1 54.1% / met2 51.6%`), 峰值内存 `2.22 GB` | **`153.67 MHz`** (`-1.507 ns`, 仅 4 终点受 `u_dcache/_39241_` 绕线拖慢, Rank #5 起 `158.5~160.8 MHz`) | **`90.44 MHz`** (带 CTS+GRT 仍比 v1.1 综合快 **`+55.9%`**) | **`227.23 MHz`** (`TNS=0`, Skew `0.43 ns`) | **全角 `TNS=0` MET** (`+0.093 / +0.176 / +0.055 ns`) |
+
+- **Post-CTS & GRT 子系统分色硅片版图**：[sky130_v12_hs_plan_c_post_grt.png](../../results/plots/sky130_v12_hs_plan_c_post_grt.png)（NW 2×2 TAGE + BPU/FTQ → SW L1 I$ + IFU → Center Midend → NE Backend → SE L1 D$ + MemBlock，呈现完整左到右信号流）。

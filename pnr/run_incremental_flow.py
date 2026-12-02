@@ -2308,10 +2308,10 @@ def _tcl_common_post_db(
         f"read_sdc {sdc}",
         openroad_dont_use_tcl(prof),
         "set_wire_rc -signal -layer met2",
-        "set_wire_rc -clock -layer met3",
+        "set_wire_rc -clock -layer met4",
     ]
     if include_routing_layers:
-        lines.append("set_routing_layers -signal met1-met5 -clock met1-met5")
+        lines.append("set_routing_layers -signal met1-met5 -clock met3-met5")
     lines += [
         'foreach m [get_cells -quiet -hier * -filter "ref_name =~ sky130_sram_*"] {',
         "  catch { set_timing_derate -cell_delay -late 1.85 $m }",
@@ -3386,7 +3386,8 @@ puts "PLACE_SS_WNS: [sta::worst_slack -corner ss -max]"
         cts_block = f"""
 clock_tree_synthesis -root_buf {prof.clk_root_buf} \\
   -buf_list {{{clk_bufs_tcl}}} \\
-  -sink_clustering_enable -sink_clustering_size 25 -sink_clustering_max_diameter 60
+  -wire_unit 40 -distance_between_buffers 300 -balance_levels \\
+  -sink_clustering_enable -sink_clustering_size 30 -sink_clustering_max_diameter 60
 set_propagated_clock [all_clocks]
 estimate_parasitics -placement
 repair_clock_nets
@@ -3440,13 +3441,14 @@ puts "CTS_FF_HOLD_WNS: [sta::worst_slack -corner ff -min]"
 read_db {odb_in}
 {_tcl_common_post_db(sdc_post, has_clk=has_clk, propagated_clk=True, sc_lib=prof)}
 
+# Run global_route BEFORE filler_placement to avoid 370k+ filler bloat in FastRoute (~8.5x lower RAM)
+global_route -congestion_iterations 40 -allow_congestion
+estimate_parasitics -global_routing
+{_tcl_report_3corner_block("POST_GRT", period_ns)}
+
 filler_placement {{{fillers_tcl}}}
 add_global_connection -net VPWR -inst_pattern {{.*}} -pin_pattern {{^VPWR$|^VPB$|^vccd1$}} -power
 add_global_connection -net VGND -inst_pattern {{.*}} -pin_pattern {{^VGND$|^VNB$|^vssd1$}} -ground
-
-global_route -congestion_iterations 60 -allow_congestion
-estimate_parasitics -global_routing
-{_tcl_report_3corner_block("POST_GRT", period_ns)}
 
 write_db {odb_out}
 puts "GRT_SS_WNS: [sta::worst_slack -corner ss -max]"
