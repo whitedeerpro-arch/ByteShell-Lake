@@ -24,6 +24,10 @@ Features:
      - OpenRAM `max_transition` (0.04 -> 0.50 ns) work-copy patching & complete `dont_use`
        (including `*__dly*`, `*__buf_1`, `*__inv_1`, `*__einv*`, `*__clkinvlp*`, `drc_exclude.cells`).
      - Timing-driven placement (`global_placement -timing_driven` by default) + 3-corner logging.
+     - Optional Stage 3/4 strictly 0-load dangling output purge (`purge_dangling_signal_outputs`,
+       enabled by default, disable with `--no-purge-dangling-outputs`) that strips zero-fanout
+       non-macro SIGNAL OUTPUT shells (e.g. dangling `rvfi_o` `buf_2`/`conb_1`) & empty dead nets
+       while preserving all power/ground, tap/decap/filler, macro, and live logic cells.
      - 01_fp_pdn.odb (fp) -> 02_placed.odb (place) -> 03_cts.odb (cts) -> 04_grt.odb (grt) -> 05_drt.odb (drt).
      - Optional --signoff: Magic drc(full) + GDSII + Netgen LVS.
 
@@ -2386,6 +2390,102 @@ puts "{tag}_FF_HOLD_WNS: $_ff_hld"
 """
 
 
+_TCL_PURGE_DANGLING_PROC = r"""
+proc purge_dangling_signal_outputs {{max_passes 6}} {
+  # Iteratively destroy strictly 0-load dangling standard-cell output shells
+  # (e.g., unused rvfi_o buf_2 / conb_1 tie shells left after hierarchical synthesis).
+  # Safety invariants:
+  #   1. Inspects ONLY non-special nets with 0 top-level BTerms and 1 ITerm.
+  #   2. Checks STRICTLY [$mt getSigType] eq "SIGNAL" && [$mt getIoType] eq "OUTPUT",
+  #      preserving all power/ground pins (VPWR/VGND/VPB/VNB), tapcells, decaps, fillers,
+  #      and all BLOCK macros / FIXED instances.
+  #   3. Destroys an instance ONLY when it has >=1 SIGNAL OUTPUT pin and ALL of its
+  #      SIGNAL OUTPUT pins have 0 fanout loads (0 BTerms and <=1 ITerm).
+  #   4. Destroys only now-empty non-special signal nets (0 BTerms and 0 ITerms).
+  set db [ord::get_db]
+  set blk [[$db getChip] getBlock]
+  set total_removed 0
+  for {set pass 1} {$pass <= $max_passes} {incr pass} {
+    array unset cand_insts
+    foreach net [$blk getNets] {
+      if {[$net isSpecial]} { continue }
+      if {[llength [$net getBTerms]] > 0} { continue }
+      set iterms [$net getITerms]
+      if {[llength $iterms] == 1} {
+        set it [lindex $iterms 0]
+        set mt [$it getMTerm]
+        if {[$mt getSigType] eq "SIGNAL" && [$mt getIoType] eq "OUTPUT"} {
+          set inst [$it getInst]
+          set m [$inst getMaster]
+          if {[$m getType] ne "BLOCK" && ![$inst isFixed]} {
+            set cand_insts([$inst getName]) $inst
+          }
+        }
+      }
+    }
+    set to_del {}
+    foreach iname [array names cand_insts] {
+      set inst $cand_insts($iname)
+      set has_sig_out 0
+      set all_dead 1
+      foreach it [$inst getITerms] {
+        set mt [$it getMTerm]
+        if {[$mt getSigType] eq "SIGNAL" && [$mt getIoType] eq "OUTPUT"} {
+          set has_sig_out 1
+          set net [$it getNet]
+          if {$net ne "NULL"} {
+            if {[llength [$net getBTerms]] > 0 || [llength [$net getITerms]] > 1} {
+              set all_dead 0
+              break
+            }
+          }
+        }
+      }
+      if {$has_sig_out && $all_dead} {
+        lappend to_del $inst
+      }
+    }
+    puts "PURGE_DANGLING pass=$pass removed=[llength $to_del]"
+    if {[llength $to_del] == 0} { break }
+    foreach inst $to_del {
+      odb::dbInst_destroy $inst
+    }
+    incr total_removed [llength $to_del]
+  }
+  set nets_destroyed 0
+  foreach net [$blk getNets] {
+    if {[$net isSpecial]} { continue }
+    if {[llength [$net getBTerms]] == 0 && [llength [$net getITerms]] == 0} {
+      odb::dbNet_destroy $net
+      incr nets_destroyed
+    }
+  }
+  puts "PURGE_DANGLING_SUMMARY: cells=$total_removed empty_nets=$nets_destroyed"
+  return [list $total_removed $nets_destroyed]
+}
+"""
+
+
+def _tcl_purge_dangling_signal_outputs(
+    max_passes: int = 6,
+    legalize_if_changed: bool = False,
+) -> str:
+    """Emit OpenROAD Tcl proc + call to purge strictly 0-load dangling SIGNAL OUTPUT cells."""
+    passes = max(1, int(max_passes))
+    lines = [
+        _TCL_PURGE_DANGLING_PROC.strip(),
+        f"set _purge_res [purge_dangling_signal_outputs {passes}]",
+    ]
+    if legalize_if_changed:
+        lines += [
+            "if {[lindex $_purge_res 0] > 0} {",
+            "  detailed_placement",
+            "  check_placement -verbose",
+            "}",
+        ]
+    return "\n".join(lines) + "\n"
+
+
 def generate_liberty_from_extracted(
     top: str,
     extracted_path: Path,
@@ -2955,6 +3055,16 @@ def _parse_3corner_tag(log: str, tag: str) -> dict[str, Any]:
     }
 
 
+def _parse_purge_summary(log: str) -> dict[str, int] | None:
+    m = re.search(r"^PURGE_DANGLING_SUMMARY:\s*cells=(\d+)\s+empty_nets=(\d+)", log, re.M)
+    if not m:
+        return None
+    return {
+        "dangling_cells_removed": int(m.group(1)),
+        "empty_nets_removed": int(m.group(2)),
+    }
+
+
 def run_checkpointed_pnr(
     top: str,
     work: Path,
@@ -2976,6 +3086,8 @@ def run_checkpointed_pnr(
     floorplan: str = "plan_c",
     timing_driven: bool = True,
     synth_info: dict[str, Any] | None = None,
+    purge_dangling_outputs: bool = True,
+    purge_dangling_max_passes: int = 6,
 ) -> dict[str, Any]:
     """Run 5-stage .odb checkpointed P&R flow with resumable stage boundaries and hardened macro export."""
     prof = get_sc_profile(sc_lib)
@@ -3400,6 +3512,15 @@ estimate_parasitics -placement
 repair_timing -setup -slack_margin 0.10 -max_buffer_percent 15
 """
 
+        cts_purge_block = (
+            _tcl_purge_dangling_signal_outputs(
+                max_passes=purge_dangling_max_passes,
+                legalize_if_changed=False,
+            )
+            if purge_dangling_outputs
+            else ""
+        )
+
         tcl = work / "03_stage_cts.tcl"
         tcl.write_text(f"""
 {_tcl_load_libs(extra_lib_tt, extra_lib_ss, extra_lib_ff, sc_lib=prof, sram2k_lib=sram2k_patched, sram1k_lib=sram1k_patched)}
@@ -3407,6 +3528,7 @@ read_db {odb_in}
 {_tcl_common_post_db(sdc_pre, has_clk=has_clk, propagated_clk=False, sc_lib=prof)}
 
 {cts_block}
+{cts_purge_block}
 detailed_placement
 check_placement -verbose
 estimate_parasitics -placement
@@ -3424,6 +3546,9 @@ puts "CTS_FF_HOLD_WNS: [sta::worst_slack -corner ff -min]"
         )
         stage_timings["cts_s"] = round(dt, 2)
         cts_meta = _parse_3corner_tag(proc.stdout, "POST_CTS")
+        cts_purge = _parse_purge_summary(proc.stdout)
+        if cts_purge is not None:
+            cts_meta["dangling_output_purge"] = cts_purge
 
     # ------------------------------------------------------------------
     # Stage 4: grt -> 04_grt.odb
@@ -3435,12 +3560,20 @@ puts "CTS_FF_HOLD_WNS: [sta::worst_slack -corner ff -min]"
             raise FileNotFoundError(f"Missing prerequisite checkpoint: {odb_in}")
 
         fillers_tcl = " ".join(prof.filler_cells)
+        grt_purge_block = (
+            _tcl_purge_dangling_signal_outputs(
+                max_passes=purge_dangling_max_passes,
+                legalize_if_changed=True,
+            )
+            if purge_dangling_outputs
+            else ""
+        )
         tcl = work / "04_stage_grt.tcl"
         tcl.write_text(f"""
 {_tcl_load_libs(extra_lib_tt, extra_lib_ss, extra_lib_ff, sc_lib=prof, sram2k_lib=sram2k_patched, sram1k_lib=sram1k_patched)}
 read_db {odb_in}
 {_tcl_common_post_db(sdc_post, has_clk=has_clk, propagated_clk=True, sc_lib=prof)}
-
+{grt_purge_block}
 # Run global_route BEFORE filler_placement to avoid 370k+ filler bloat in FastRoute (~8.5x lower RAM)
 global_route -congestion_iterations 40 -allow_congestion
 estimate_parasitics -global_routing
@@ -3462,6 +3595,9 @@ puts "GRT_FF_HOLD_WNS: [sta::worst_slack -corner ff -min]"
         )
         stage_timings["grt_s"] = round(dt, 2)
         grt_meta = _parse_3corner_tag(proc.stdout, "POST_GRT")
+        grt_purge = _parse_purge_summary(proc.stdout)
+        if grt_purge is not None:
+            grt_meta["dangling_output_purge"] = grt_purge
 
     # ------------------------------------------------------------------
     # Stage 5: drt -> 05_drt.odb + Hardened Macro Export + optional signoff
@@ -3475,6 +3611,7 @@ puts "GRT_FF_HOLD_WNS: [sta::worst_slack -corner ff -min]"
         "to_stage": to_stage,
         "incremental_place": incremental_place,
         "timing_driven": timing_driven,
+        "purge_dangling_outputs": purge_dangling_outputs,
         "threads": threads,
         "has_clock": has_clk,
         "stage_timings_s": stage_timings,
@@ -3778,6 +3915,26 @@ def main() -> int:
     ap.add_argument("--to-stage", choices=STAGES, default="drt")
     ap.add_argument("--incremental-place", action="store_true", help="Use global_placement -incremental")
     ap.add_argument("--no-timing-driven", action="store_true", help="Disable -timing_driven in global_placement")
+    purge_grp = ap.add_mutually_exclusive_group()
+    purge_grp.add_argument(
+        "--purge-dangling-outputs",
+        dest="purge_dangling_outputs",
+        action="store_true",
+        default=True,
+        help="Purge strictly 0-load dangling SIGNAL OUTPUT shells & empty nets in Stage 3/4 (default: enabled)",
+    )
+    purge_grp.add_argument(
+        "--no-purge-dangling-outputs",
+        dest="purge_dangling_outputs",
+        action="store_false",
+        help="Disable Stage 3/4 dangling 0-load output cell purge pass",
+    )
+    ap.add_argument(
+        "--purge-dangling-max-passes",
+        type=int,
+        default=6,
+        help="Max iterative passes for purge_dangling_signal_outputs (default: 6)",
+    )
     ap.add_argument("--util", type=float, default=45.0)
     ap.add_argument("--die", "--die-area", dest="die", type=str, default="", help="Optional explicit die WxH or 'x0 y0 x1 y1' in um")
     ap.add_argument("--threads", type=int, default=4, help="OpenROAD worker threads")
@@ -4020,6 +4177,8 @@ def main() -> int:
         floorplan=args.floorplan,
         timing_driven=not args.no_timing_driven,
         synth_info=synth_info,
+        purge_dangling_outputs=args.purge_dangling_outputs,
+        purge_dangling_max_passes=args.purge_dangling_max_passes,
     )
 
     summary = {

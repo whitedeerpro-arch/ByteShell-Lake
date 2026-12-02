@@ -1,0 +1,25 @@
+VERSION 5.7 ;
+BUSBITCHARS "[]" ;
+DIVIDERCHAR "/" ;
+MACRO sky130_ck_agy_logo
+  CLASS BLOCK ;
+  FOREIGN sky130_ck_agy_logo 0.000 0.000 ;
+  ORIGIN 0.000 0.000 ;
+  SIZE 312.000 BY 299.700 ;
+  SYMMETRY X Y R90 ;
+  OBS
+    LAYER li1 ;
+      RECT 0.000 0.000 312.000 299.700 ;
+    LAYER met1 ;
+      RECT 0.000 0.000 312.000 299.700 ;
+    LAYER met2 ;
+      RECT 0.000 0.000 312.000 299.700 ;
+    LAYER met3 ;
+      RECT 0.000 0.000 312.000 299.700 ;
+    LAYER met4 ;
+      RECT 0.000 0.000 312.000 299.700 ;
+    LAYER met5 ;
+      RECT 0.000 0.000 312.000 299.700 ;
+  END
+END sky130_ck_agy_logo
+END LIBRARY

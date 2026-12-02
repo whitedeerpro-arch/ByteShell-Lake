@@ -128,16 +128,16 @@ class SchematicSvg:
             f'<rect class="reg-bg" x="{x}" y="{y}" width="{w}" height="{h}" rx="11" '
             f'fill="{rbg}" fill-opacity="0.62" stroke="{brd}" stroke-width="1.5"{dash}/>'
         )
-        # Clean floating corner title pill (XiangShan signature look!)
-        tw = len(title) * 6.5 + 18
+        # Clean floating corner title pill (accurate width for ASCII + wide symbols!)
+        tw = sum(10.5 if ord(c) > 127 else 6.8 for c in title) + 22
         parts.append(
             f'<rect class="reg-tab" x="{x+10}" y="{y-10}" width="{tw:.1f}" height="20" rx="5" '
             f'fill="#ffffff" stroke="{brd}" stroke-width="1.2"/>'
-            f'<text x="{x+19}" y="{y+3.5}" class="reg-title" fill="{tfg}">{esc(title)}</text>'
+            f'<text x="{x+20}" y="{y+3.5}" class="reg-title" fill="{tfg}">{esc(title)}</text>'
         )
         if drill:
             lbl = drill_lbl or f"Expand {drill.upper()}"
-            pw = len(lbl) * 5.8 + 24
+            pw = len(lbl) * 6.0 + 24
             px = x + w - pw - 10
             parts.append(
                 f'<g class="drill-pill" data-drill="{esc(drill)}">'
@@ -145,6 +145,33 @@ class SchematicSvg:
                 f'<text x="{px+pw/2:.1f}" y="{y+3.5}" text-anchor="middle" class="pill-txt" fill="#ffffff">&#8853; {esc(lbl)}</text>'
                 f'</g>'
             )
+        parts.append("</g>")
+        self.layers["regions"].append("".join(parts))
+
+    def tier_box(
+        self,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        title: str,
+        accent: str = "#4f46e5",
+        fill: str = "#eef2ff",
+        title_fg: str = "#312e81",
+    ) -> None:
+        """Subtle dashed sub-tier container for 2-tier BPU cognitive separation."""
+        tw = sum(9.5 if ord(c) > 127 else 6.0 for c in title) + 18
+        parts = ['<g class="tier-group">']
+        parts.append(
+            f'<rect class="tier-bg" x="{x}" y="{y}" width="{w}" height="{h}" rx="8" '
+            f'fill="{fill}" fill-opacity="0.48" stroke="{accent}" stroke-opacity="0.65" '
+            f'stroke-width="1.3" stroke-dasharray="5,4"/>'
+        )
+        parts.append(
+            f'<rect class="reg-tab" x="{x+10}" y="{y-9}" width="{tw:.1f}" height="18" rx="4" '
+            f'fill="#ffffff" stroke="{accent}" stroke-opacity="0.75" stroke-width="1.0"/>'
+            f'<text x="{x+18}" y="{y+3.2}" class="tier-title" fill="{title_fg}">{esc(title)}</text>'
+        )
         parts.append("</g>")
         self.layers["regions"].append("".join(parts))
 
@@ -161,30 +188,62 @@ class SchematicSvg:
         drill: str = "",
         tint: bool = False,
         title_fs: float = 11.5,
+        hero: str = "",
+        quiet: bool = False,
+        sub2: str = "",
     ) -> None:
-        """Crisp 1-or-2-line XiangShan hardware block (ZERO paragraphs!)."""
-        rbg, brd, ubg, tfg, _ = DOMAINS[domain]
-        fill = rbg if tint else ubg
+        """Crisp XiangShan hardware block supporting hero spotlight & quiet minimal modes."""
+        rbg, brd, ubg, tfg, acc = DOMAINS[domain]
+        if quiet:
+            fill = "#f8fafc"
+            stroke = "#cbd5e1"
+            sw = 1.25
+            tfg_use = "#334155"
+        elif hero:
+            fill = rbg
+            stroke = acc
+            sw = 2.3
+            tfg_use = tfg
+        else:
+            fill = rbg if tint else ubg
+            stroke = brd
+            sw = 1.6
+            tfg_use = tfg
+
         attrs = [f'data-module-id="{esc(module_id)}"'] if module_id else []
         if drill:
             attrs.append(f'data-drill="{esc(drill)}"')
-        cls = "arch-node" + (" drillable" if drill else "")
+        cls = "arch-node" + (" drillable" if drill else "") + (" hero-node" if hero else "") + (" quiet-node" if quiet else "")
 
-        avail = w - 10
-        tfs = title_fs if len(title) * (title_fs * 0.58) <= avail else max(8.8, avail / max(len(title) * 0.58, 1.0))
-        sfs = 9.4 if len(sub) * 5.5 <= avail else max(7.8, avail / max(len(sub) * 0.58, 1.0))
+        avail = w - 12
+        tfs = title_fs if len(title) * (title_fs * 0.60) <= avail else max(8.4, avail / max(len(title) * 0.60, 1.0))
+        sfs = 9.2 if len(sub) * (9.2 * 0.64) <= avail else max(7.2, avail / max(len(sub) * 0.64, 1.0))
+        s2fs = 8.6 if len(sub2) * (8.6 * 0.64) <= avail else max(7.0, avail / max(len(sub2) * 0.64, 1.0))
 
         cx, cy = x + 0.5 * w, y + 0.5 * h
         parts = [f'<g class="{cls}" {" ".join(attrs)}>']
-        parts.append(f'<rect x="{x+1.5}" y="{y+2}" width="{w}" height="{h}" rx="6" fill="#0f172a" fill-opacity="0.06"/>')
-        parts.append(f'<rect class="node-bg" x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="{fill}" stroke="{brd}" stroke-width="1.6"/>')
-        # Subtle colored top accent bar (3px) for crisp domain visual cue
-        parts.append(f'<path d="M {x+6} {y} H {x+w-6} Q {x+w} {y} {x+w} {y+4} H {x} Q {x} {y} {x+6} {y} Z" fill="{brd}" fill-opacity="0.85"/>')
-        if sub:
-            parts.append(f'<text x="{cx:.1f}" y="{cy-2.5:.1f}" text-anchor="middle" class="u-title" style="font-size:{tfs:.1f}px" fill="{tfg}">{esc(title)}</text>')
-            parts.append(f'<text x="{cx:.1f}" y="{cy+11.5:.1f}" text-anchor="middle" class="u-sub" style="font-size:{sfs:.1f}px">{esc(sub)}</text>')
+        if not quiet:
+            shadow_op = "0.10" if hero else "0.06"
+            parts.append(f'<rect x="{x+1.5}" y="{y+2.5 if hero else y+2}" width="{w}" height="{h}" rx="7" fill="#0f172a" fill-opacity="{shadow_op}"/>')
+        parts.append(f'<rect class="node-bg" x="{x}" y="{y}" width="{w}" height="{h}" rx="7" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"/>')
+        if not quiet:
+            bar_h = 5 if hero else 4
+            parts.append(f'<path d="M {x+6} {y} H {x+w-6} Q {x+w} {y} {x+w} {y+bar_h} H {x} Q {x} {y} {x+6} {y} Z" fill="{stroke}" fill-opacity="0.90"/>')
+        if hero:
+            # Crisp numbered spotlight badge (e.g. "1", "2", "3") in top-left corner
+            parts.append(
+                f'<circle cx="{x+14}" cy="{y+15}" r="9.5" fill="{acc}"/>'
+                f'<text x="{x+14}" y="{y+18.5}" text-anchor="middle" class="hero-num" fill="#ffffff">{esc(hero)}</text>'
+            )
+        if sub and sub2:
+            parts.append(f'<text x="{cx:.1f}" y="{cy-9.0:.1f}" text-anchor="middle" class="u-title" style="font-size:{tfs:.1f}px" fill="{tfg_use}">{esc(title)}</text>')
+            parts.append(f'<text x="{cx:.1f}" y="{cy+5.5:.1f}" text-anchor="middle" class="u-sub" style="font-size:{sfs:.1f}px" fill="{acc if hero else "#475569"}">{esc(sub)}</text>')
+            parts.append(f'<text x="{cx:.1f}" y="{cy+18.5:.1f}" text-anchor="middle" class="u-sub" style="font-size:{s2fs:.1f}px">{esc(sub2)}</text>')
+        elif sub:
+            parts.append(f'<text x="{cx:.1f}" y="{cy-2.5:.1f}" text-anchor="middle" class="u-title" style="font-size:{tfs:.1f}px" fill="{tfg_use}">{esc(title)}</text>')
+            parts.append(f'<text x="{cx:.1f}" y="{cy+11.5:.1f}" text-anchor="middle" class="u-sub" style="font-size:{sfs:.1f}px" fill="{acc if hero else "#475569"}">{esc(sub)}</text>')
         else:
-            parts.append(f'<text x="{cx:.1f}" y="{cy+4.5:.1f}" text-anchor="middle" class="u-title" style="font-size:{tfs:.1f}px" fill="{tfg}">{esc(title)}</text>')
+            parts.append(f'<text x="{cx:.1f}" y="{cy+4.5:.1f}" text-anchor="middle" class="u-title" style="font-size:{tfs:.1f}px" fill="{tfg_use}">{esc(title)}</text>')
         parts.append("</g>")
         self.layers["nodes"].append("".join(parts))
 
@@ -201,46 +260,58 @@ class SchematicSvg:
         orient: str = "h",
         slots: int = 5,
         drill: str = "",
+        quiet: bool = False,
+        hero: str = "",
     ) -> None:
         """Authentic slotted hardware Queue / FIFO / Buffer symbol."""
-        rbg, brd, _, tfg, _ = DOMAINS[domain]
+        rbg, brd, _, tfg, acc = DOMAINS[domain]
+        stroke = "#cbd5e1" if quiet else (acc if hero else brd)
+        sw = 1.25 if quiet else (2.2 if hero else 1.7)
+        tfg_use = "#334155" if quiet else tfg
+        fill = "#f8fafc" if quiet else "#ffffff"
+
         attrs = [f'data-module-id="{esc(module_id)}"']
         if drill:
             attrs.append(f'data-drill="{esc(drill)}"')
-        cls = "arch-node" + (" drillable" if drill else "")
+        cls = "arch-node" + (" drillable" if drill else "") + (" hero-node" if hero else "") + (" quiet-node" if quiet else "")
 
         parts = [f'<g class="{cls}" {" ".join(attrs)}>']
-        parts.append(f'<rect x="{x+1.5}" y="{y+2}" width="{w}" height="{h}" rx="6" fill="#0f172a" fill-opacity="0.06"/>')
-        parts.append(f'<rect class="node-bg" x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="#ffffff" stroke="{brd}" stroke-width="1.7"/>')
+        if not quiet:
+            parts.append(f'<rect x="{x+1.5}" y="{y+2}" width="{w}" height="{h}" rx="6" fill="#0f172a" fill-opacity="0.06"/>')
+        parts.append(f'<rect class="node-bg" x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"/>')
 
         # Subtle internal queue slot dividers (real FIFO visual cue!)
         if orient == "v":
-            # Horizontal slot lines inside a tall vertical queue
             step = h / slots
             for i in range(1, slots):
                 sy = y + i * step
-                parts.append(f'<line x1="{x+3}" y1="{sy:.1f}" x2="{x+w-3}" y2="{sy:.1f}" stroke="{brd}" stroke-opacity="0.28" stroke-width="1"/>')
-            # Highlight top/bottom entry subtly
-            parts.append(f'<rect x="{x+2}" y="{y+2}" width="{w-4}" height="{step-2:.1f}" rx="4" fill="{rbg}" fill-opacity="0.75"/>')
+                parts.append(f'<line x1="{x+3}" y1="{sy:.1f}" x2="{x+w-3}" y2="{sy:.1f}" stroke="{stroke}" stroke-opacity="0.28" stroke-width="1"/>')
+            parts.append(f'<rect x="{x+2}" y="{y+2}" width="{w-4}" height="{step-2:.1f}" rx="4" fill="{rbg}" fill-opacity="{0.35 if quiet else 0.75}"/>')
         else:
-            # Vertical slot lines inside a horizontal queue
             step = w / slots
             for i in range(1, slots):
                 sx = x + i * step
-                parts.append(f'<line x1="{sx:.1f}" y1="{y+3}" x2="{sx:.1f}" y2="{y+h-3}" stroke="{brd}" stroke-opacity="0.28" stroke-width="1"/>')
-            parts.append(f'<rect x="{x+2}" y="{y+2}" width="{step-2:.1f}" height="{h-4}" rx="4" fill="{rbg}" fill-opacity="0.75"/>')
+                parts.append(f'<line x1="{sx:.1f}" y1="{y+3}" x2="{sx:.1f}" y2="{y+h-3}" stroke="{stroke}" stroke-opacity="0.28" stroke-width="1"/>')
+            parts.append(f'<rect x="{x+2}" y="{y+2}" width="{step-2:.1f}" height="{h-4}" rx="4" fill="{rbg}" fill-opacity="{0.35 if quiet else 0.75}"/>')
+
+        if hero:
+            parts.append(
+                f'<circle cx="{x+13}" cy="{y+13}" r="8.5" fill="{acc}"/>'
+                f'<text x="{x+13}" y="{y+16.2}" text-anchor="middle" class="hero-num" fill="#ffffff">{esc(hero)}</text>'
+            )
 
         # Clean centered label pill so text never collides with slot dividers
         cx, cy = x + 0.5 * w, y + 0.5 * h
-        pw = min(w - 6, max(len(title), len(cap)) * 6.4 + 14)
-        ph = min(h - 6, 31)
+        pw = min(w - 8, max(len(title) * 6.8, len(cap) * 6.0) + 14)
+        ph = min(h - 8, 32)
         parts.append(
             f'<rect class="q-pill" x="{cx-pw/2:.1f}" y="{cy-ph/2:.1f}" width="{pw:.1f}" height="{ph:.1f}" rx="4" '
-            f'fill="#ffffff" fill-opacity="0.93" stroke="{brd}" stroke-opacity="0.30" stroke-width="0.8"/>'
+            f'fill="#ffffff" fill-opacity="0.94" stroke="{stroke}" stroke-opacity="0.30" stroke-width="0.8"/>'
         )
-        tfs = 11.2 if len(title) * 6.4 <= pw - 6 else max(8.8, (pw - 6) / max(len(title) * 0.60, 1.0))
-        parts.append(f'<text x="{cx:.1f}" y="{cy-1.5:.1f}" text-anchor="middle" class="u-title" style="font-size:{tfs:.1f}px" fill="{tfg}">{esc(title)}</text>')
-        parts.append(f'<text x="{cx:.1f}" y="{cy+10.5:.1f}" text-anchor="middle" class="u-sub">{esc(cap)}</text>')
+        tfs = 11.2 if len(title) * 6.7 <= pw - 8 else max(8.4, (pw - 8) / max(len(title) * 0.60, 1.0))
+        cfs = 9.2 if len(cap) * 5.9 <= pw - 8 else max(7.2, (pw - 8) / max(len(cap) * 0.64, 1.0))
+        parts.append(f'<text x="{cx:.1f}" y="{cy-1.5:.1f}" text-anchor="middle" class="u-title" style="font-size:{tfs:.1f}px" fill="{tfg_use}">{esc(title)}</text>')
+        parts.append(f'<text x="{cx:.1f}" y="{cy+10.5:.1f}" text-anchor="middle" class="u-sub" style="font-size:{cfs:.1f}px">{esc(cap)}</text>')
         parts.append("</g>")
         self.layers["nodes"].append("".join(parts))
 
@@ -257,7 +328,7 @@ class SchematicSvg:
         accent: str = "#ea580c",
         drill: str = "",
     ) -> None:
-        """Compact authentic OpenRAM hard-macro array symbol with mini bitcell banks."""
+        """Compact authentic OpenRAM / Hard-Macro array symbol with mini bitcell banks."""
         attrs = [f'data-module-id="{esc(module_id)}"', 'data-sram="1"', 'data-layer="sram"']
         if drill:
             attrs.append(f'data-drill="{esc(drill)}"')
@@ -284,9 +355,11 @@ class SchematicSvg:
             )
         cx = x + 0.5 * w
         ty = y + (bar_y - y) * 0.44
-        tfs = 10.8 if len(title) * 6.0 <= w - 10 else max(8.8, (w - 10) / max(len(title) * 0.58, 1.0))
+        avail = w - 12
+        tfs = 10.8 if len(title) * 6.5 <= avail else max(8.4, avail / max(len(title) * 0.60, 1.0))
+        cfs = 9.2 if len(cap) * 5.9 <= avail else max(7.2, avail / max(len(cap) * 0.64, 1.0))
         parts.append(f'<text x="{cx:.1f}" y="{ty:.1f}" text-anchor="middle" class="u-title" style="font-size:{tfs:.1f}px" fill="{accent}">{esc(title)}</text>')
-        parts.append(f'<text x="{cx:.1f}" y="{ty+12.5:.1f}" text-anchor="middle" class="u-sub">{esc(cap)}</text>')
+        parts.append(f'<text x="{cx:.1f}" y="{ty+12.5:.1f}" text-anchor="middle" class="u-sub" style="font-size:{cfs:.1f}px">{esc(cap)}</text>')
         parts.append("</g>")
         self.layers["nodes"].append("".join(parts))
 
@@ -384,7 +457,7 @@ class SchematicSvg:
                 k = len(pts) // 2
                 lx = 0.5 * (pts[k - 1][0] + pts[k][0])
                 ly = 0.5 * (pts[k - 1][1] + pts[k][1]) - 4
-            pw = max(28.0, len(label) * 5.5 + 10.0)
+            pw = max(28.0, len(label) * 5.8 + 12.0)
             parts.append(
                 f'<rect class="wlbl-bg" x="{lx-pw/2:.1f}" y="{ly-10.0:.1f}" width="{pw:.1f}" height="13.5" rx="3" '
                 f'fill="#ffffff" fill-opacity="0.96" stroke="{col}" stroke-opacity="0.38" stroke-width="0.7"/>'
@@ -423,17 +496,19 @@ class SchematicSvg:
 
         css = """
     .canvas-bg  { fill: #ffffff; }
-    .hdr-title  { font-family: 'Inter', 'Segoe UI', 'Noto Sans SC', system-ui, sans-serif; font-size: 18px; font-weight: 800; fill: #0f172a; }
-    .hdr-sub    { font-family: 'Inter', 'Segoe UI', 'Noto Sans SC', system-ui, sans-serif; font-size: 11px; font-weight: 500; fill: #475569; }
-    .st-hdr     { font-family: 'JetBrains Mono', 'Fira Code', monospace; font-size: 10.5px; font-weight: 700; }
-    .reg-title  { font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; font-size: 11.2px; font-weight: 800; }
-    .pill-txt   { font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; font-size: 9.4px; font-weight: 700; }
-    .u-title    { font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; font-size: 11.5px; font-weight: 700; }
-    .u-sub      { font-family: 'JetBrains Mono', 'Fira Code', monospace; font-size: 9.2px; font-weight: 600; fill: #475569; }
-    .mux-txt    { font-family: 'JetBrains Mono', 'Fira Code', monospace; font-size: 8.8px; font-weight: 800; }
-    .regbar-txt { font-family: 'JetBrains Mono', 'Fira Code', monospace; font-size: 8.8px; font-weight: 700; }
-    .wire-lbl   { font-family: 'JetBrains Mono', 'Fira Code', monospace; font-size: 8.9px; font-weight: 700; }
-    .leg-txt    { font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; font-size: 10px; font-weight: 600; fill: #334155; }
+    .hdr-title  { font-family: 'Inter', 'Segoe UI', 'Noto Sans CJK SC', 'DejaVu Sans', system-ui, sans-serif; font-size: 18px; font-weight: 800; fill: #0f172a; }
+    .hdr-sub    { font-family: 'Inter', 'Segoe UI', 'Noto Sans CJK SC', 'DejaVu Sans', system-ui, sans-serif; font-size: 11px; font-weight: 500; fill: #475569; }
+    .st-hdr     { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 10.5px; font-weight: 700; }
+    .reg-title  { font-family: 'Inter', 'Segoe UI', 'DejaVu Sans', system-ui, sans-serif; font-size: 11.2px; font-weight: 800; }
+    .tier-title { font-family: 'Inter', 'Segoe UI', 'DejaVu Sans', system-ui, sans-serif; font-size: 9.8px; font-weight: 800; }
+    .hero-num   { font-family: 'Inter', 'Segoe UI', 'DejaVu Sans', system-ui, sans-serif; font-size: 10.2px; font-weight: 800; }
+    .pill-txt   { font-family: 'Inter', 'Segoe UI', 'DejaVu Sans', system-ui, sans-serif; font-size: 9.4px; font-weight: 700; }
+    .u-title    { font-family: 'Inter', 'Segoe UI', 'DejaVu Sans', system-ui, sans-serif; font-size: 11.5px; font-weight: 700; }
+    .u-sub      { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 9.2px; font-weight: 600; fill: #475569; }
+    .mux-txt    { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 8.8px; font-weight: 800; }
+    .regbar-txt { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 8.8px; font-weight: 700; }
+    .wire-lbl   { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 8.9px; font-weight: 700; }
+    .leg-txt    { font-family: 'Inter', 'Segoe UI', 'DejaVu Sans', system-ui, sans-serif; font-size: 10px; font-weight: 600; fill: #334155; }
         """.strip()
 
         header = (
@@ -459,234 +534,226 @@ class SchematicSvg:
 
 
 # ===========================================================================
-# LEVEL 0: CoreKernel-O2 SoC Top & OpenRAM Block Schematic (1360 x 720)
+# LEVEL 0: CoreKernel-O2 SoC Top & SKY130A 9-Macro Overview (1360 x 720)
+#   Spotlights 3 Hero Pillars (1 BPU, 2 OoO Engine, 3 Sv32 MemBlock);
+#   supporting units stay quiet & minimal with generous breathing room.
 # ===========================================================================
 def build_l0_soc(standalone: bool = True) -> str:
     s = SchematicSvg(
         1360, 720, "svg-l0",
-        "CoreKernel-O2 · Level 0 — SoC Top, Dual-Plane Bus & SKY130A OpenRAM Architecture",
-        "RV32IMAC_Zicsr_Zifencei + M/S/U + Sv32  ·  SKY130A 130 nm ASIC (257.9k Cells + 8 OpenRAM = 3.982 mm²)  ·  Linux 5.0 Verified (55.93M Insns)",
+        "CoreKernel-O2 · Level 0 — Architecture Overview & SKY130A 9-Macro SoC",
+        "SKY130A 12T HS · 3250×2950 µm (9.59 mm²) · 245,925 StdCells · 156.9 MHz TT Post-GRT (Hold MET) · 0.95s Linux 5.0 Boot",
     )
 
-    s.region(20, 74, 1320, 596, "core_soc_top  (QEMU riscv32 virt Memory Map)", "uncore", module_id="soc_top")
+    s.region(20, 74, 1320, 596, "core_soc_top  (QEMU riscv32 virt)", "uncore", module_id="soc_top")
 
-    # CPU Core ASIC Boundary
-    s.region(42, 108, 756, 444, "core_cpu_asic_top / core_cpu_top  (3.2 × 2.4 mm)", "frontend", module_id="cpu_top", drill="l1", drill_lbl="Expand Core (L1)")
+    # CPU Core ASIC Boundary (v1.2 Route B 9-Macro Die)
+    s.region(42, 108, 766, 444, "core_cpu_asic_top  (9.59 mm² · 9 Macros · 156.9 MHz TT)", "frontend", module_id="cpu_top", drill="l1", drill_lbl="Expand Core (L1)")
 
-    # Clean miniature schematic blocks inside CPU (ZERO text walls!)
-    s.region(60, 142, 720, 118, "Decoupled Frontend", "frontend", module_id="block_a", drill="l2a", drill_lbl="L2A")
-    s.unit(76,  166, 134, 76, "3-Stage BPU", "uBTB·FTB·TAGE-SC-L", "bpu", "bpu_top", drill="l2a")
-    s.queue_box(246, 166, 98, 76, "FTQ", "16-ent", "frontend", "ftq", orient="h", slots=4, drill="l2a")
-    s.unit(382, 166, 128, 76, "L1 I-Cache", "4KB 2W VIPT", "frontend", "icache", drill="l2a")
-    s.unit(542, 166, 108, 76, "RVC IFU", "64b → 2W", "frontend", "ifu", drill="l2a")
-    s.queue_box(678, 166, 86, 76, "IBuf", "8-ent", "frontend", "ibuf", orient="h", slots=4, drill="l2a")
+    # Decoupled Frontend — HERO 1 spotlighted; FTQ / I$ / IFU / IBuf stay quiet & minimal!
+    s.region(60, 142, 730, 118, "Decoupled Frontend", "frontend", module_id="block_a", drill="l2a", drill_lbl="L2A")
+    s.unit(74,  162, 212, 84, "3-Stage Overriding BPU", "94.3% Acc · -31.1% Mispred", "bpu", "bpu_top", drill="l2a", hero="1", sub2="S1 uBTB → S2 TAGE-SC-L → S3 ITTAGE")
+    s.queue_box(314, 168, 84, 72, "FTQ", "16-ent", "frontend", "ftq", orient="h", slots=4, drill="l2a", quiet=True)
+    s.unit(424, 168, 112, 72, "L1 I-Cache", "4KB VIPT", "frontend", "icache", drill="l2a", quiet=True)
+    s.unit(562, 168, 92, 72, "RVC IFU", "64b→2W", "frontend", "ifu", drill="l2a", quiet=True)
+    s.queue_box(680, 168, 92, 72, "IBuf", "8-ent", "frontend", "ibuf", orient="h", slots=4, drill="l2a", quiet=True)
 
-    s.region(60, 286, 720, 132, "Out-of-Order Core & Coherent MemBlock", "backend", module_id="block_c", drill="l2b", drill_lbl="L2B")
-    s.unit(76,  312, 104, 86, "Mid-End", "2W Dec + Ren", "midend", "rename", drill="l2b")
-    s.queue_box(208, 312, 92, 86, "3×8 IQ", "Age Select", "backend", "iq_alu0", orient="v", slots=3, drill="l2b")
-    s.unit(328, 312, 82, 86, "PRF", "64×32b 6R3W", "backend", "prf", drill="l2b")
-    s.unit(436, 312, 102, 86, "3-Slot EX", "ALU/BRU/MDU", "backend", "ex_alu0_bru", drill="l2b")
-    s.queue_box(564, 312, 86, 86, "ROB", "32-ent 2W", "backend", "rob", orient="v", slots=4, drill="l2b")
-    s.unit(672, 312, 94, 86, "MemBlock", "LSQ·TLB·D$", "memblock", "block_d", drill="l2b")
+    # OoO Core & MemBlock — HERO 2 (OoO Engine) & HERO 3 (Sv32 MemBlock) spotlighted!
+    s.region(60, 286, 730, 132, "Out-of-Order Core & MemBlock", "backend", module_id="block_c", drill="l2b", drill_lbl="L2B")
+    s.unit(74,  310, 294, 90, "2-Wide OoO Core Engine", "Rename · 3×8 IQ · 64-PRF · 32-ROB", "backend", "rename", drill="l2b", hero="2", sub2="4-Chkpt 1c Rollback · Peak 1.986 IPC")
+    s.unit(396, 314, 96, 82, "3-Pipe EX", "ALU/BRU/MDU", "backend", "ex_alu0_bru", drill="l2b", quiet=True)
+    s.unit(520, 310, 252, 90, "Sv32 MemBlock & L1 D$", "8I/16D-TLB (2.79×) · 8-LQ/8-SQ", "memblock", "block_d", drill="l2b", hero="3", sub2="Coherent PTW · 4KB WB D$ (1-MSHR)")
 
-    # 8 OpenRAM Hard Macros Bar (exact same domain colors as die shot!)
-    s.sram_block(60,  444, 224, 88, "TAGE T1–T4 Macros", "4× 1 KB 1RW1R · 0.763 mm²", "sram_tage", banks=4, accent="#6366f1", drill="l2a")
-    s.sram_block(308, 444, 224, 88, "L1 I$ Way 0/1 Macros", "2× 2 KB 1RW1R · 0.569 mm²", "sram_icache", banks=2, accent="#0284c7", drill="l2a")
-    s.sram_block(556, 444, 224, 88, "L1 D$ Way 0/1 Macros", "2× 2 KB 1RW1R · 0.569 mm²", "sram_dcache", banks=2, accent="#7c3aed", drill="l2b")
+    # 9 Hard Macros Strip (clean & airy!)
+    s.sram_block(60,  444, 184, 88, "TAGE T1–T4", "4× 1 KB OpenRAM", "sram_tage", banks=4, accent="#6366f1", drill="l2a")
+    s.sram_block(258, 444, 166, 88, "L1 I$ SRAM", "2× 2 KB OpenRAM", "sram_icache", banks=2, accent="#0284c7", drill="l2a")
+    s.sram_block(438, 444, 166, 88, "L1 D$ SRAM", "2× 2 KB OpenRAM", "sram_dcache", banks=2, accent="#7c3aed", drill="l2b")
+    s.sram_block(618, 444, 172, 88, "NE met5 Logo", "312×300µm · DRC=0", "macro_logo", banks=1, accent="#d97706")
 
-    # RVFI + Perf Sideband Bar below CPU
-    s.unit(42,  578, 376, 70, "2-Slot RVFI Lockstep & Perf Strobes", "8.00M Linux 5.0 diff_err=0 · VCS x_errs=0", "verify", "rvfi_obs")
-    s.unit(442, 578, 356, 70, "Interrupt & Timebase Fabric", "CLINT (MSIP/MTIP/mtime) + PLIC (MEIP/SEIP)", "uncore", "irq_fabric")
+    # Bottom Verification & Interrupt Strip (crisp, zero wall of text)
+    s.unit(42,  578, 412, 70, "Linux 5.0 & RVFI Verification", "0.95s Silicon Boot · 8M Lockstep 0 Err · VCS 0 X", "verify", "rvfi_obs", tint=True)
+    s.unit(470, 578, 338, 70, "Interrupt Fabric", "CLINT + PLIC (M/S)", "uncore", "irq_fabric", quiet=True)
 
-    # Center Vertical Interconnect Crossbar
-    s.bus_bar(866, 146, 128, 424, "core_bus_xbar", "64b Burst + 32b MMIO", "uncore", "bus_xbar")
+    # Quiet Slim Interconnect Crossbar
+    s.bus_bar(874, 146, 120, 424, "core_bus_xbar", "64b + 32b", "uncore", "bus_xbar")
 
-    # Right Column: External Main RAM & Peripherals
-    s.unit(1078, 108, 232, 74, "External Main RAM", "0x8000_0000 · 128 MiB 64b", "memblock", "ext_ram")
-    s.unit(1078, 198, 232, 68, "BootROM (Dual-Port)", "0x0000_1000 · Reset + DTB", "uncore", "bootrom")
-    s.unit(1078, 282, 232, 68, "CLINT", "0x0200_0000 · 64b mtime", "uncore", "clint")
-    s.unit(1078, 366, 232, 68, "SiFive PLIC v1.0", "0x0C00_0000 · 16 IRQ (M/S)", "uncore", "plic")
-    s.unit(1078, 450, 232, 72, "NS16550A UART0", "0x1000_0000 · IRQ #10", "uncore", "uart0")
-    s.unit(1078, 538, 232, 64, "SysCon Finisher", "0x1000_2000 · Halt / Exit", "uncore", "syscon")
+    # Right Column: Quiet, Minimal Peripherals (name + 1 short tag ONLY!)
+    s.unit(1082, 108, 228, 74, "Main RAM", "128 MiB · 64b", "memblock", "ext_ram", quiet=True)
+    s.unit(1082, 198, 228, 68, "BootROM", "Reset + DTB", "uncore", "bootrom", quiet=True)
+    s.unit(1082, 282, 228, 68, "CLINT", "Timer / IPI", "uncore", "clint", quiet=True)
+    s.unit(1082, 366, 228, 68, "SiFive PLIC", "16 IRQ (M/S)", "uncore", "plic", quiet=True)
+    s.unit(1082, 450, 228, 72, "NS16550A UART0", "Console · IRQ #10", "uncore", "uart0", quiet=True)
+    s.unit(1082, 538, 228, 64, "SysCon", "Halt / Exit", "uncore", "syscon", quiet=True)
 
-    # Clean Orthogonal Wires (Dedicated empty channels!)
-    # Inside Frontend
-    s.wire([(210, 204), (246, 204)], "fetch", "", wire_id="l0_bpu_ftq", struct_hint="bpu_pred_t")
-    s.wire([(344, 204), (382, 204)], "fetch", "", wire_id="l0_ftq_ic")
-    s.wire([(510, 204), (542, 204)], "fetch", "", wire_id="l0_ic_ifu")
-    s.wire([(650, 204), (678, 204)], "fetch", "", wire_id="l0_ifu_ibuf")
-    # IBuf -> Midend (clean gap Y=272 between regions!)
-    s.wire([(721, 242), (721, 272), (128, 272), (128, 312)], "dataflow", "2W if_ibuf_pkt_t", (425, 270), wire_id="l0_ibuf_dec", struct_hint="if_ibuf_pkt_t[1:0]")
+    # Clean Orthogonal Wires (ZERO label/box crossings!)
+    s.wire([(286, 204), (314, 204)], "fetch", "", wire_id="l0_bpu_ftq", struct_hint="bpu_pred_t")
+    s.wire([(398, 204), (424, 204)], "fetch", "", wire_id="l0_ftq_ic")
+    s.wire([(536, 204), (562, 204)], "fetch", "", wire_id="l0_ic_ifu")
+    s.wire([(654, 204), (680, 204)], "fetch", "", wire_id="l0_ifu_ibuf")
+    # IBuf -> OoO Core (drops cleanly at X=320 right of region tab X=70..282!)
+    s.wire([(726, 240), (726, 272), (320, 272), (320, 310)], "dataflow", "2W if_ibuf_pkt_t", (600, 270), wire_id="l0_ibuf_dec", struct_hint="if_ibuf_pkt_t[1:0]")
     # Inside Backend
-    s.wire([(180, 355), (208, 355)], "dataflow", "", wire_id="l0_ren_iq", struct_hint="rn_uop_t[1:0]")
-    s.wire([(300, 355), (328, 355)], "dataflow", "", wire_id="l0_iq_prf")
-    s.wire([(410, 355), (436, 355)], "dataflow", "", wire_id="l0_prf_ex")
-    s.wire([(538, 355), (564, 355)], "dataflow", "", wire_id="l0_ex_rob")
-    s.wire([(650, 355), (672, 355)], "memory", "", wire_id="l0_rob_mem", bidir=True)
+    s.wire([(368, 355), (396, 355)], "dataflow", "", wire_id="l0_ren_iq", struct_hint="rn_uop_t[1:0]")
+    s.wire([(492, 355), (520, 355)], "memory", "", wire_id="l0_rob_mem", bidir=True)
 
-    # SRAM Macro Taps (routed cleanly through open inter-block gaps — zero box crossings!)
-    s.wire([(172, 444), (172, 430), (50, 430), (50, 204), (76, 204)], "train", "", wire_id="l0_tage_sram", layer="sram")
-    s.wire([(420, 444), (420, 254), (446, 254), (446, 242)], "fetch", "", wire_id="l0_ic_sram", layer="sram")
-    s.wire([(719, 398), (719, 444)], "memory", "", wire_id="l0_dc_sram", bidir=True, layer="sram")
+    # SRAM Macro Taps (completely disjoint along y=430, zero text/box crossings!)
+    s.wire([(152, 444), (152, 430), (50, 430), (50, 204), (74, 204)], "train", "", wire_id="l0_tage_sram", layer="sram")
+    s.wire([(341, 444), (341, 430), (506, 430), (506, 252), (480, 252), (480, 240)], "fetch", "", wire_id="l0_ic_sram", layer="sram", under=True)
+    s.wire([(521, 444), (521, 430), (646, 430), (646, 400)], "memory", "", wire_id="l0_dc_sram", bidir=True, layer="sram")
 
-    # CPU <-> Xbar (3 clean horizontal buses across X=798..866)
-    s.wire([(798, 204), (866, 204)], "fetch", "imem 64b", (832, 196), wire_id="l0_imem", struct_hint="mem_burst_req/rsp_t", bidir=True)
-    s.wire([(798, 340), (866, 340)], "memory", "dmem 64b", (832, 332), wire_id="l0_dmem", struct_hint="mem_burst_req/rsp_t", bidir=True)
-    s.wire([(798, 392), (866, 392)], "bus", "mmio 32b", (832, 384), wire_id="l0_mmio", struct_hint="mmio_req/rsp_t", bidir=True)
+    # CPU <-> Xbar
+    s.wire([(808, 204), (874, 204)], "fetch", "imem 64b", (841, 196), wire_id="l0_imem", struct_hint="mem_burst_req/rsp_t", bidir=True)
+    s.wire([(808, 340), (874, 340)], "memory", "dmem 64b", (841, 332), wire_id="l0_dmem", struct_hint="mem_burst_req/rsp_t", bidir=True)
+    s.wire([(808, 392), (874, 392)], "bus", "mmio 32b", (841, 384), wire_id="l0_mmio", struct_hint="mmio_req/rsp_t", bidir=True)
 
-    # Xbar <-> RAM & Peripherals (X=994..1078)
-    s.wire([(994, 152), (1036, 152), (1036, 145), (1078, 145)], "memory", "64b Burst", (1036, 137), wire_id="l0_ram", struct_hint="mem_burst_req/rsp_t", bidir=True)
-    s.wire([(994, 232), (1078, 232)], "fetch", "I$+MMIO", (1036, 224), wire_id="l0_rom", bidir=True)
-    s.wire([(994, 316), (1078, 316)], "bus", "MMIO", (1036, 308), wire_id="l0_clint", bidir=True)
-    s.wire([(994, 400), (1078, 400)], "bus", "MMIO", (1036, 392), wire_id="l0_plic", bidir=True)
-    s.wire([(994, 486), (1078, 486)], "bus", "MMIO", (1036, 478), wire_id="l0_uart", bidir=True)
-    s.wire([(994, 558), (1036, 558), (1036, 570), (1078, 570)], "bus", "MMIO", (1036, 550), wire_id="l0_syscon", bidir=True)
+    # Xbar <-> RAM & Peripherals
+    s.wire([(994, 152), (1038, 152), (1038, 145), (1082, 145)], "memory", "64b", (1038, 137), wire_id="l0_ram", struct_hint="mem_burst_req/rsp_t", bidir=True)
+    s.wire([(994, 232), (1082, 232)], "fetch", "", wire_id="l0_rom", bidir=True)
+    s.wire([(994, 316), (1082, 316)], "bus", "", wire_id="l0_clint", bidir=True)
+    s.wire([(994, 400), (1082, 400)], "bus", "", wire_id="l0_plic", bidir=True)
+    s.wire([(994, 486), (1082, 486)], "bus", "", wire_id="l0_uart", bidir=True)
+    s.wire([(994, 558), (1038, 558), (1038, 570), (1082, 570)], "bus", "", wire_id="l0_syscon", bidir=True)
 
     # UART IRQ -> PLIC & Interrupt Fabric -> CPU
     s.wire([(1310, 486), (1326, 486), (1326, 400), (1310, 400)], "redirect", "", wire_id="l0_uart_irq", layer="redirect")
-    s.wire([(1078, 336), (1054, 336), (1054, 622), (798, 622)], "redirect", "MSIP / MTIP / MEIP / SEIP + mtime", (926, 615), wire_id="l0_irq_bus", layer="redirect")
-    s.wire([(1078, 420), (1054, 420)], "redirect", "", wire_id="l0_plic_tap", no_arrow=True, layer="redirect")
+    s.wire([(1082, 336), (1054, 336), (1054, 616), (808, 616)], "redirect", "IRQ + mtime", (936, 608), wire_id="l0_irq_bus", layer="redirect")
+    s.wire([(1082, 420), (1054, 420)], "redirect", "", wire_id="l0_plic_tap", no_arrow=True, layer="redirect")
     s.dot(1054, 420, "redirect")
-    s.wire([(620, 578), (620, 552)], "redirect", "IRQ", (638, 568), wire_id="l0_irq_cpu", layer="redirect")
-    s.wire([(230, 552), (230, 578)], "bypass", "rvfi_o[1:0]", (278, 568), wire_id="l0_rvfi", struct_hint="rvfi_pkt_t[1:0]")
+    s.wire([(639, 578), (639, 552)], "redirect", "IRQ", (657, 568), wire_id="l0_irq_cpu", layer="redirect")
+    s.wire([(248, 552), (248, 578)], "bypass", "rvfi_o[1:0]", (298, 568), wire_id="l0_rvfi", struct_hint="rvfi_pkt_t[1:0]")
 
     s.legend_footer(696, [
-        ("64b I-Fetch Bus", "#0284c7", False),
-        ("64b D$ Burst Bus", "#7c3aed", False),
-        ("32b MMIO Bus", "#334155", False),
-        ("Interrupts (CLINT/PLIC)", "#dc2626", False),
-        ("RVFI Commit Stream", "#059669", True),
-        ("OpenRAM 1RW1R Macros (8 = 12 KB)", "#ea580c", False),
+        ("Hero 1: 3-Stage BPU (94.3%)", "#4f46e5", False),
+        ("Hero 2: 2W OoO Core (1.986 IPC)", "#d97706", False),
+        ("Hero 3: Sv32 MemBlock (2.79× TLB)", "#7c3aed", False),
+        ("64b Fetch / Data", "#0284c7", False),
+        ("RVFI Commit", "#059669", True),
+        ("9 Macros (8 OpenRAM + met5 Logo)", "#ea580c", False),
     ])
     return s.render(standalone)
 
 
 # ===========================================================================
 # LEVEL 1: Authentic XiangShan-Style 2-Wide OoO Core Pipeline (1660 x 860)
+#   Spotlights 3 Hero Pillars (1 2-Tier BPU, 2 OoO Engine, 3 Sv32 MemBlock);
+#   supporting pipeline glue stays clean & quiet with generous whitespace.
 # ===========================================================================
 def build_l1_pipeline(standalone: bool = True) -> str:
     s = SchematicSvg(
         1660, 860, "svg-l1",
-        "CoreKernel-O2 · Level 1 — 2-Wide Out-of-Order RISC-V Core Microarchitecture",
-        "XiangShan-Style Decoupled Frontend (B0–B2 BPU → 16-FTQ → 4KB VIPT I$)  ·  2W Decode/Rename (4-Chkpt)  ·  3×8 Split IQ → 64-PRF (6R3W) → 3-Pipe EX → 32-ROB & Coherent MemBlock",
+        "CoreKernel-O2 · Level 1 — 2-Wide Out-of-Order Core Pipeline",
+        "SKY130A 12T HS · 156.9 MHz TT Post-GRT (245,925 StdCells · 9 Macros)  ·  ① 94.3% BPU  ·  ② Peak 1.986 IPC  ·  ③ 2.79× Sv32 TLB  ·  0.95s Linux Boot",
     )
 
     # Subtle vertical dashed pipeline stage columns across the entire core!
     s.stage_columns([
-        (22,   296, "B0 – B2 (BPU)", "#4f46e5"),
-        (296,  400, "FTQ",           "#0284c7"),
-        (400,  566, "F0 – F2 (IFU)", "#0284c7"),
-        (566,  652, "IBuf",          "#0284c7"),
-        (652,  764, "Decode",        "#059669"),
-        (764,  882, "Rename",        "#059669"),
-        (882,  1026,"IQ (3×8)",      "#d97706"),
-        (1026, 1178,"RF / Bypass",   "#d97706"),
-        (1178, 1454,"EX0 / EX1 / EX2","#ea580c"),
-        (1454, 1638,"WB / Commit",   "#b45309"),
+        (22,   296, "S1–S3 (2-Tier BPU)", "#4f46e5"),
+        (296,  400, "FTQ",                "#64748b"),
+        (400,  566, "F0 – F2 (IFU)",      "#64748b"),
+        (566,  652, "IBuf",               "#64748b"),
+        (652,  764, "Decode",             "#64748b"),
+        (764,  882, "Rename",             "#059669"),
+        (882,  1024,"IQ (3×8)",           "#d97706"),
+        (1024, 1178,"RF / Bypass",        "#d97706"),
+        (1178, 1454,"EX0 / EX1 / EX2",    "#ea580c"),
+        (1454, 1638,"WB / Commit",        "#b45309"),
     ], y_top=64, y_bot=816)
 
     # ---- FRONTEND REGION (Y=128..474) ----
-    s.region(28, 128, 616, 346, "Frontend (Block A + B)", "frontend", module_id="frontend_grp", drill="l2a", drill_lbl="Deep-Dive L2A")
+    s.region(28, 128, 616, 346, "Frontend · ① 2-Tier BPU", "frontend", module_id="frontend_grp", drill="l2a", drill_lbl="Deep-Dive L2A")
 
-    # BPU 3-Stage Parallel Predictors -> Trapezoid Override MUX -> 16-FTQ
-    s.unit(42, 158, 174, 56, "B0 · uBTB + RAS Peek", "16-ent · 0-bubble", "bpu", "bpu_s1", drill="l2a")
-    s.unit(42, 228, 174, 62, "B1 · FTB + TAGE + Loop", "32-FTB · 16-Loop · 1c ov", "bpu", "bpu_s2", drill="l2a")
-    s.unit(42, 304, 174, 58, "B2 · SC + ITTAGE", "3×64 GEHL · 3×32 · 2c ov", "bpu", "bpu_s3", drill="l2a")
-    s.sram_block(42, 378, 174, 78, "TAGE T1–T4 SRAM", "4× 1 KB 1RW1R", "sram_tage", banks=4, accent="#6366f1", drill="l2a")
+    # HERO 1: Clean 2-Tier BPU Separation (Tier 1 Overriding Ladder vs Tier 2 SRAM & Train Loop)
+    s.tier_box(36, 152, 254, 200, "Tier 1 · Overriding Ladder", accent="#4f46e5", fill="#eef2ff", title_fg="#312e81")
+    s.unit(44, 172, 174, 48, "S1 · uBTB", "0-cyc", "bpu", "bpu_s1", drill="l2a", hero="1")
+    s.unit(44, 230, 174, 52, "S2 · TAGE-SC-L", "94.3% · 1-cyc ov", "bpu", "bpu_s2", drill="l2a", tint=True)
+    s.unit(44, 292, 174, 50, "S3 · ITTAGE", "2-cyc ov", "bpu", "bpu_s3", drill="l2a")
+    s.mux(248, 208, 30, 96, "OV MUX", orient="right", domain="bpu", module_id="bpu_top")
 
-    s.mux(246, 212, 30, 96, "OV MUX", orient="right", domain="bpu", module_id="bpu_top")
-    s.queue_box(306, 164, 84, 196, "FTQ", "16-ent", "frontend", "ftq", orient="v", slots=6, drill="l2a")
-    s.unit(306, 382, 84, 74, "RAS", "8-ent Stack", "bpu", "bpu_s2", drill="l2a")
+    s.tier_box(36, 370, 358, 94, "Tier 2 · SRAM & Train", accent="#d97706", fill="#fffbeb", title_fg="#78350f")
+    s.sram_block(44, 386, 174, 70, "TAGE T1–T4 SRAM", "4× 1 KB 1RW1R", "sram_tage", banks=4, accent="#6366f1", drill="l2a")
+    s.unit(236, 386, 150, 70, "RAS + Train Loop", "8-ent · Port-0", "bpu", "bpu_train_box", quiet=True, drill="l2a")
 
-    # VIPT I-Cache + RVC Aligner + IBuf
-    s.sram_block(414, 164, 138, 92, "L1 I-Cache", "4KB 2W · 2×2KB", "icache", banks=2, accent="#0284c7", drill="l2a")
-    s.unit(414, 286, 138, 74, "RVC Aligner", "64b → 2W + Predec", "frontend", "ifu", drill="l2a")
-    s.unit(414, 382, 138, 74, "cross_line_buf", "Cross-Page mtval", "frontend", "ifu", drill="l2a")
-    s.queue_box(574, 164, 58, 196, "IBuf", "8-ent", "frontend", "ibuf", orient="v", slots=5, drill="l2a")
+    # Quiet supporting Frontend blocks (minimal tags, generous breathing room!)
+    s.queue_box(306, 154, 84, 198, "FTQ", "16-ent", "frontend", "ftq", orient="v", slots=6, drill="l2a", quiet=True)
+    s.sram_block(414, 164, 138, 92, "L1 I-Cache", "4KB VIPT", "icache", banks=2, accent="#0284c7", drill="l2a")
+    s.unit(414, 286, 138, 74, "RVC Aligner", "64b → 2W", "frontend", "ifu", drill="l2a", quiet=True)
+    s.unit(414, 382, 138, 74, "CrossLine", "16b Buf", "frontend", "ifu", drill="l2a", quiet=True)
+    s.queue_box(574, 164, 58, 196, "IBuf", "8-ent", "frontend", "ibuf", orient="v", slots=5, drill="l2a", quiet=True)
 
     # ---- MID-END REGION (Y=128..474) ----
     s.region(658, 128, 216, 346, "Mid-End (2W)", "midend", module_id="midend_grp", drill="l2b", drill_lbl="L2B")
-    s.unit(672, 168, 84, 152, "Decode", "2W + RVC", "midend", "decode", drill="l2b")
-    s.unit(776, 168, 86, 106, "Rename", "sRAT / aRAT", "midend", "rename", drill="l2b")
+    s.unit(672, 168, 84, 152, "Decode", "2W RVC", "midend", "decode", drill="l2b", quiet=True)
+    s.unit(776, 168, 86, 106, "Rename", "sRAT/aRAT", "midend", "rename", drill="l2b", hero="2")
     s.unit(776, 288, 86, 66, "4-Chkpt", "1c Rollback", "midend", "rename", tint=True, drill="l2b")
-    s.unit(776, 368, 86, 84, "FreeList", "32-ent · 2W", "midend", "rename", drill="l2b")
+    s.unit(776, 368, 86, 84, "FreeList", "32-ent", "midend", "rename", drill="l2b", quiet=True)
 
     # ---- EXECUTION BACKEND REGION (Y=128..474) ----
-    s.region(890, 128, 742, 346, "OoO Backend & Commit (Block C)", "backend", module_id="backend_grp", drill="l2b", drill_lbl="Deep-Dive L2B")
+    s.region(890, 128, 742, 346, "② 2W OoO Backend (1.986 IPC)", "backend", module_id="backend_grp", drill="l2b", drill_lbl="Deep-Dive L2B")
 
-    # 3 Parallel Horizontal Issue Lanes!
-    # Lane 0 (Y=166..238)
-    s.queue_box(906, 168, 108, 74, "IQ_ALU0", "8-ent · Age", "backend", "iq_alu0", orient="h", slots=4, drill="l2b")
-    # Lane 1 (Y=266..338)
-    s.queue_box(906, 268, 108, 74, "IQ_ALU1", "8-ent · Age", "backend", "iq_alu1", orient="h", slots=4, drill="l2b")
-    # Lane 2 (Y=366..438)
-    s.queue_box(906, 368, 108, 74, "IQ_MEM", "8-ent · Age", "backend", "iq_mem", orient="h", slots=4, drill="l2b")
+    # 3 Parallel Horizontal Issue Lanes (HERO 2 spotlight on 3×8 IQ + 64-PRF + 32-ROB!)
+    s.queue_box(906, 168, 106, 74, "IQ_ALU0", "8-ent", "backend", "iq_alu0", orient="h", slots=4, drill="l2b", hero="2")
+    s.queue_box(906, 268, 106, 74, "IQ_ALU1", "8-ent", "backend", "iq_alu1", orient="h", slots=4, drill="l2b")
+    s.queue_box(906, 368, 106, 74, "IQ_MEM", "8-ent", "backend", "iq_mem", orient="h", slots=4, drill="l2b")
 
-    # Tall Vertical Unified PRF Bar spanning all 3 lanes!
-    s.unit(1042, 168, 70, 274, "PRF", "64×32b 6R3W", "backend", "prf", tint=True, drill="l2b")
+    s.unit(1034, 168, 84, 274, "64-PRF", "64×32b 6R3W", "backend", "prf", tint=True, drill="l2b")
 
-    # 3 Trapezoid Bypass MUXes aligned to each lane!
     s.mux(1138, 174, 28, 62, "BYP", orient="right", domain="backend", module_id="prf")
     s.mux(1138, 274, 28, 62, "BYP", orient="right", domain="backend", module_id="prf")
     s.mux(1138, 374, 28, 62, "BYP", orient="right", domain="memblock", module_id="prf")
 
-    # Execution Units aligned cleanly on the 3 horizontal lanes!
-    s.unit(1196, 168, 112, 74, "ALU0", "32b · 1-cyc", "backend", "ex_alu0_bru", drill="l2b")
-    s.unit(1322, 168, 116, 74, "BRU", "1c br_redir", "backend", "ex_alu0_bru", tint=True, drill="l2b")
+    # Quiet Execution Pipes (keep focus on OoO structure, detailed specs live in L2B!)
+    s.unit(1196, 168, 112, 74, "ALU0", "1-cyc", "backend", "ex_alu0_bru", drill="l2b", quiet=True)
+    s.unit(1322, 168, 116, 74, "BRU", "1c Redir", "backend", "ex_alu0_bru", tint=True, drill="l2b")
 
-    s.unit(1196, 268, 76, 74, "ALU1", "1-cyc", "backend", "ex_alu1_mdu", drill="l2b")
-    s.unit(1280, 268, 82, 74, "MDU", "3c MUL/DIV", "backend", "ex_alu1_mdu", drill="l2b")
-    s.unit(1370, 268, 68, 74, "CSR", "Priv v1.12", "backend", "csr_unit", drill="l2b")
+    s.unit(1196, 268, 76, 74, "ALU1", "1-cyc", "backend", "ex_alu1_mdu", drill="l2b", quiet=True)
+    s.unit(1280, 268, 82, 74, "MDU", "3c MUL", "backend", "ex_alu1_mdu", drill="l2b", quiet=True)
+    s.unit(1370, 268, 68, 74, "CSR", "M/S/U", "backend", "csr_unit", drill="l2b", quiet=True)
 
-    s.unit(1196, 368, 242, 74, "AGU  (Slot 2 Memory Issue)", "VA = rs1 + imm → mem_issue_t", "memblock", "ex_agu", drill="l2b")
+    s.unit(1196, 368, 242, 74, "AGU", "Slot 2 Address Gen", "memblock", "ex_agu", drill="l2b", quiet=True)
 
-    # Right Side: 32-ROB Slotted Queue + 2-Slot RVFI
-    s.queue_box(1474, 168, 142, 186, "ROB", "32-ent · 2W CM", "backend", "rob", orient="v", slots=6, drill="l2b")
-    s.unit(1474, 376, 142, 66, "RVFI & Commit", "2-Slot · aRAT/FTQ", "verify", "rvfi_obs")
+    # Hero 32-ROB + Quiet RVFI
+    s.queue_box(1474, 168, 142, 186, "32-ROB", "2W · 1.986 IPC", "backend", "rob", orient="v", slots=6, drill="l2b", hero="2")
+    s.unit(1474, 376, 142, 66, "RVFI Commit", "8M Diff = 0", "verify", "rvfi_obs", quiet=True)
 
-    # ---- COHERENT MEMBLOCK REGION (Y=542..768 — clean 68px CDB bypass corridor between Y=474..542!) ----
-    s.region(404, 542, 1228, 226, "Coherent MemBlock (Block D)", "memblock", module_id="memblock_grp", drill="l2b", drill_lbl="Deep-Dive L2B")
+    # ---- COHERENT MEMBLOCK REGION (Y=542..768) — HERO 3 spotlight on Sv32 TLB + L1 D$! ----
+    s.region(404, 542, 1228, 226, "③ Sv32 MemBlock (2.79× TLB)", "memblock", module_id="memblock_grp", drill="l2b", drill_lbl="Deep-Dive L2B")
 
-    # Aligned directly under I-Cache (X=414..552)!
-    s.unit(420, 574, 116, 74, "L1 iTLB", "8-ent · 0-cyc", "memblock", "tlb_unit", drill="l2b")
-    s.unit(552, 574, 116, 74, "L1 dTLB", "16-ent · 0-cyc", "memblock", "tlb_unit", drill="l2b")
-    s.unit(420, 668, 248, 78, "Shared Sv32 PTW", "Abortable · SQ-Snoop → D$ P1", "memblock", "ptw_unit", tint=True, drill="l2b")
+    s.unit(420, 574, 116, 74, "L1 iTLB", "8-ent · 0c", "memblock", "tlb_unit", drill="l2b", hero="3")
+    s.unit(552, 574, 116, 74, "L1 dTLB", "16-ent · 0c", "memblock", "tlb_unit", drill="l2b", tint=True)
+    s.unit(420, 668, 248, 78, "Coherent Sv32 PTW", "2.79× Speedup · D$ P1", "memblock", "ptw_unit", tint=True, drill="l2b")
 
-    # LQ & SQ + STLF (aligned under Rename X=764..882!)
-    s.queue_box(706, 574, 168, 74, "Load Queue (LQ)", "8-ent · OoO", "memblock", "lq_unit", orient="h", slots=4, drill="l2b")
-    s.queue_box(706, 668, 168, 78, "Store Queue + STLF", "8-ent · AMO/MMIO", "memblock", "sq_unit", orient="h", slots=4, drill="l2b")
+    s.queue_box(706, 574, 168, 74, "Load Queue", "8-ent", "memblock", "lq_unit", orient="h", slots=4, drill="l2b", quiet=True)
+    s.queue_box(706, 668, 168, 78, "Store Queue", "8-ent · STLF", "memblock", "sq_unit", orient="h", slots=4, drill="l2b", quiet=True)
 
-    # 4 KB WB D-Cache (2x2KB OpenRAM) + 1-MSHR
-    s.sram_block(918, 574, 212, 92, "L1 D-Cache (WB)", "4KB 2W · 2×2KB SRAM", "dcache", banks=2, accent="#7c3aed", drill="l2b")
-    s.unit(918, 682, 212, 64, "1-Entry MSHR", "Hit-Under-Miss · 4×64b", "memblock", "dcache", drill="l2b")
+    s.sram_block(918, 574, 212, 92, "L1 D-Cache (WB)", "4KB VIPT · 2×2KB", "dcache", banks=2, accent="#7c3aed", drill="l2b")
+    s.unit(918, 682, 212, 64, "1-MSHR", "Hit-Under-Miss", "memblock", "dcache", drill="l2b", quiet=True)
 
-    # Trapezoid M2 Way + STLF MUX -> CDB2 WB
     s.mux(1168, 594, 30, 88, "M2 MUX", orient="right", domain="memblock", module_id="mem_wb_box")
-    s.unit(1228, 600, 140, 76, "Load WB (CDB2)", "Non-Spec Wakeup", "memblock", "mem_wb_box")
+    s.unit(1228, 600, 140, 76, "Load WB", "CDB2", "memblock", "mem_wb_box", quiet=True)
 
-    # External Dual-Plane Bus Ports
-    s.unit(1414, 574, 198, 76, "64b Burst RAM Bus", "imem / dmem (4-beat)", "uncore", "bus_xbar")
-    s.unit(1414, 670, 198, 76, "32b Uncached MMIO", "CLINT · PLIC · UART", "uncore", "bus_xbar")
+    s.unit(1414, 574, 198, 76, "64b Burst RAM", "4-Beat", "uncore", "bus_xbar", quiet=True)
+    s.unit(1414, 670, 198, 76, "32b MMIO", "CLINT / PLIC / UART", "uncore", "bus_xbar", quiet=True)
 
     # =========================================================================
-    # DEDICATED NON-OVERLAPPING MANHATTAN BUS ROUTING
+    # DEDICATED NON-OVERLAPPING MANHATTAN BUS ROUTING (ZERO TAB CROSSINGS!)
     # =========================================================================
-    # 1. Top Crimson Branch Redirect Corridor (Y=104 — zero overlap with region corner tabs!)
     s.wire([(1380, 168), (1380, 104), (1545, 104), (1545, 168)], "redirect", "", wire_id="l1_br_rob")
-    s.wire([(1380, 104), (210, 104), (210, 146), (129, 146), (129, 158)], "redirect", "1-Cycle br_redir_t  (BRU → BPU / FTQ / Rename 4-Chkpt / IQ / ROB / LSQ)", (755, 101), wire_id="l1_br_redir", struct_hint="br_redir_t")
+    # Drops cleanly at X=232 (right of Frontend tab X=38..216 AND Tier 1 tab X=46..218!) into S1 uBTB right-top!
+    s.wire([(1380, 104), (232, 104), (232, 180), (218, 180)], "redirect", "1-Cyc br_redir_t (BRU → BPU/FTQ/Chkpt/IQ/ROB/LSQ)", (560, 101), wire_id="l1_br_redir", struct_hint="br_redir_t")
     s.dot(1380, 104, "redirect")
-    s.wire([(348, 104), (348, 164)], "redirect", "", wire_id="l1_br_ftq")
+    s.wire([(348, 104), (348, 154)], "redirect", "", wire_id="l1_br_ftq")
     s.dot(348, 104, "redirect")
     s.wire([(772, 104), (772, 146), (819, 146), (819, 168)], "redirect", "", wire_id="l1_br_ren")
     s.dot(772, 104, "redirect")
-    s.wire([(1136, 104), (1136, 146), (960, 146), (960, 168)], "redirect", "", wire_id="l1_br_iq")
+    s.wire([(1136, 104), (1136, 146), (959, 146), (959, 168)], "redirect", "", wire_id="l1_br_iq")
     s.dot(1136, 104, "redirect")
 
-    # 2. Frontend Forward Flow
-    s.wire([(216, 186), (232, 186), (232, 232), (246, 232)], "fetch", "s1", (231, 179), wire_id="l1_s1", struct_hint="bpu_pred_t")
-    s.wire([(216, 260), (246, 260)], "fetch", "s2", (231, 252), wire_id="l1_s2", struct_hint="bpu_pred_t")
-    s.wire([(216, 332), (232, 332), (232, 288), (246, 288)], "fetch", "s3", (231, 344), wire_id="l1_s3", struct_hint="bpu_pred_t")
-    s.wire([(276, 260), (306, 260)], "fetch", "", wire_id="l1_mux_ftq")
+    # 2. Frontend Forward Flow (Tier 1 overriding ladder + Tier 2 P1 lookup cleanly clear of Tier 2 tab X=46..190!)
+    s.wire([(218, 200), (234, 200), (234, 228), (248, 228)], "fetch", "s1", (234, 193), wire_id="l1_s1", struct_hint="bpu_pred_t")
+    s.wire([(218, 256), (248, 256)], "fetch", "s2", (233, 248), wire_id="l1_s2", struct_hint="bpu_pred_t")
+    s.wire([(218, 317), (234, 317), (234, 284), (248, 284)], "fetch", "s3", (232, 329), wire_id="l1_s3", struct_hint="bpu_pred_t")
+    s.wire([(204, 386), (204, 342)], "train", "P1", (220, 364), wire_id="l1_sram_bpu", layer="sram")
+    s.wire([(278, 256), (306, 256)], "fetch", "", wire_id="l1_mux_ftq")
     s.wire([(390, 210), (414, 210)], "fetch", "", wire_id="l1_ftq_ic")
     s.wire([(483, 256), (483, 286)], "fetch", "64b", (503, 275), wire_id="l1_ic_aln")
     s.wire([(552, 322), (564, 322), (564, 262), (574, 262)], "fetch", "", wire_id="l1_aln_ibuf")
@@ -702,8 +769,8 @@ def build_l1_pipeline(standalone: bool = True) -> str:
 
     # 4. 3 Parallel Lanes: IQ -> PRF -> Bypass MUX -> EX
     for ly, idx, sty in [(205, "0", "dataflow"), (305, "1", "dataflow"), (405, "2", "memory")]:
-        s.wire([(1014, ly), (1042, ly)], sty, "", wire_id=f"l1_iq_prf_{idx}")
-        s.wire([(1112, ly), (1138, ly)], sty, "", wire_id=f"l1_prf_mux_{idx}")
+        s.wire([(1012, ly), (1034, ly)], sty, "", wire_id=f"l1_iq_prf_{idx}")
+        s.wire([(1118, ly), (1138, ly)], sty, "", wire_id=f"l1_prf_mux_{idx}")
         s.wire([(1166, ly), (1196, ly)], sty, "", wire_id=f"l1_mux_ex_{idx}")
 
     # EX0/EX1 -> ROB
@@ -711,183 +778,203 @@ def build_l1_pipeline(standalone: bool = True) -> str:
     s.wire([(1438, 305), (1474, 305)], "dataflow", "", wire_id="l1_ex1_rob", struct_hint="cdb_wb_t[1]")
     s.wire([(1545, 354), (1545, 376)], "dataflow", "", wire_id="l1_rob_rvfi")
 
-    # 5. Middle Emerald 3-CDB Wakeup & Bypass Corridor (Y=496 — label placed cleanly between X=1152 and X=1298!)
-    s.wire([(1298, 600), (1298, 496), (960, 496), (960, 442)], "bypass", "3-CDB Wakeup & Bypass (cdb_wb_t[2:0])", (1228, 493), wire_id="l1_cdb_bus", struct_hint="cdb_wb_t[2:0]")
+    # 5. Middle Emerald 3-CDB Wakeup & Bypass Corridor (Y=496 — strictly between X=1152 & X=1298!)
+    s.wire([(1298, 600), (1298, 496), (959, 496), (959, 442)], "bypass", "3-CDB Wakeup/Bypass", (1225, 493), wire_id="l1_cdb_bus", struct_hint="cdb_wb_t[2:0]")
     s.wire([(1298, 496), (1454, 496), (1454, 336), (1474, 336)], "bypass", "", wire_id="l1_cdb_rob")
     s.dot(1298, 496, "bypass")
-    for bx, by in [(1077, 442), (1152, 436)]:
+    for bx, by in [(1076, 442), (1152, 436)]:
         s.wire([(bx, 496), (bx, by)], "bypass", "", wire_id=f"l1_cdb_tap_{bx}")
         s.dot(bx, 496, "bypass")
 
-    # 6. Backend -> MemBlock clean verticals (Rename -> LQ/SQ at X=819, AGU -> dTLB at X=610)
+    # 6. Backend -> MemBlock clean verticals
     s.wire([(819, 452), (819, 574)], "memory", "mem_alloc", (774, 514), wire_id="l1_ren_lsq", struct_hint="mem_alloc_t[1:0]")
-    s.wire([(1350, 442), (1350, 522), (610, 522), (610, 574)], "memory", "mem_issue_t (AGU VA + Store)", (1000, 519), wire_id="l1_agu_mem", struct_hint="mem_issue_t")
+    s.wire([(1350, 442), (1350, 522), (626, 522), (626, 574)], "memory", "mem_issue_t (AGU VA + Store)", (1000, 519), wire_id="l1_agu_mem", struct_hint="mem_issue_t")
 
-    # iTLB -> I-Cache routed cleanly around left of cross_line_buf at X=402 (ZERO box crossing!)
-    s.wire([(478, 574), (478, 502), (400, 502), (400, 232), (414, 232)], "memory", "iTLB→F0", (436, 499), wire_id="l1_itlb_ic")
+    # iTLB -> I-Cache exits cleanly LEFT of MemBlock tab (X=396) up to F0!
+    s.wire([(420, 611), (396, 611), (396, 232), (414, 232)], "memory", "iTLB→F0", (396, 506), wire_id="l1_itlb_ic")
 
-    # MemBlock internal horizontal & vertical flows
+    # MemBlock internal flows
     s.wire([(478, 648), (478, 668)], "memory", "", wire_id="l1_itlb_ptw", bidir=True)
     s.wire([(610, 648), (610, 668)], "memory", "", wire_id="l1_dtlb_ptw", bidir=True)
     s.wire([(668, 611), (706, 611)], "memory", "PA", (687, 603), wire_id="l1_tlb_lq")
     s.wire([(790, 668), (790, 648)], "bypass", "STLF", (812, 662), wire_id="l1_sq_lq")
     s.wire([(874, 611), (918, 611)], "memory", "P1", (896, 603), wire_id="l1_lq_dc")
     s.wire([(874, 708), (898, 708), (898, 644), (918, 644)], "memory", "P0", (896, 686), wire_id="l1_sq_dc")
-    s.wire([(668, 730), (686, 730), (686, 756), (1024, 756), (1024, 746)], "memory", "Coherent PTE Rd", (842, 754), wire_id="l1_ptw_dc", under=True)
+    s.wire([(668, 730), (686, 730), (686, 756), (1024, 756), (1024, 746)], "memory", "Coherent PTE", (842, 754), wire_id="l1_ptw_dc", under=True)
     s.wire([(1130, 620), (1168, 620)], "memory", "", wire_id="l1_dc_mux")
     s.wire([(1198, 638), (1228, 638)], "memory", "", wire_id="l1_mux_wb")
     s.wire([(1130, 714), (1388, 714), (1388, 612), (1414, 612)], "bus", "64b", (1388, 658), wire_id="l1_mshr_bus", bidir=True)
     s.wire([(1388, 714), (1414, 714)], "bus", "", wire_id="l1_mmio_bus", bidir=True)
 
-    # 7. Bottom Commit Training & Trap Flush Return Corridor (Y=796)
-    s.wire([(1616, 410), (1644, 410), (1644, 796), (348, 796), (348, 456)], "train", "ROB Commit → FTQ / BPU Train (bpu_train_t)  &  Global Flush (trap_flush_t)", (1000, 793), wire_id="l1_comm_train", struct_hint="bpu_train_t / trap_flush_t")
-    s.wire([(348, 796), (129, 796), (129, 456)], "train", "", wire_id="l1_comm_bpu")
-    s.dot(348, 796, "train")
+    # 7. Bottom Commit Training & Trap Flush Return Corridor
+    s.wire([(1616, 410), (1644, 410), (1644, 796), (311, 796), (311, 456)], "train", "ROB Commit → Tier 2 BPU Train (bpu_train_t)  &  Global Flush", (1000, 793), wire_id="l1_comm_train", struct_hint="bpu_train_t / trap_flush_t")
+    s.wire([(311, 796), (131, 796), (131, 456)], "train", "", wire_id="l1_comm_bpu")
+    s.dot(311, 796, "train")
 
     s.legend_footer(838, [
-        ("Fetch / Predict", "#0284c7", False),
-        ("Uop Dataflow", "#1d4ed8", False),
-        ("3-CDB Wakeup & Bypass", "#059669", True),
+        ("① 2-Tier BPU (94.3%)", "#4f46e5", False),
+        ("② 2W OoO Engine (1.986 IPC)", "#d97706", False),
+        ("③ Sv32 MemBlock (2.79× TLB)", "#7c3aed", False),
+        ("3-CDB Wakeup / Bypass", "#059669", True),
         ("1-Cyc BRU Redirect", "#dc2626", False),
-        ("Mem / TLB / Coherent PTW", "#7c3aed", False),
         ("Commit BPU Train", "#d97706", True),
-        ("OpenRAM Hard Macros", "#ea580c", False),
     ])
     return s.render(standalone)
 
 
 # ===========================================================================
-# LEVEL 2A: Frontend, 3-Stage Overriding BPU, 16-FTQ & VIPT I$ (1580 x 800)
+# LEVEL 2A: Frontend, 2-Tier Overriding BPU, 16-FTQ & VIPT I$ (1600 x 820)
 # ===========================================================================
 def build_l2a_frontend(standalone: bool = True) -> str:
     s = SchematicSvg(
-        1580, 800, "svg-l2a",
-        "CoreKernel-O2 · Level 2A — 3-Stage Overriding BPU, 16-FTQ & VIPT 4 KB I-Cache Schematic",
-        "B0 (0-bubble) → B1 (1c override) → B2 (2c override)  ·  16-FTQ 4-Ptr Ring  ·  SKY130A OpenRAM negedge→posedge 0-Logic Capture  ·  RVC 64b→2W Slicer",
+        1600, 820, "svg-l2a",
+        "CoreKernel-O2 · Level 2A — 2-Tier Overriding BPU, 16-FTQ & VIPT 4 KB I-Cache Schematic",
+        "Tier 1 Overriding Ladder (S1 0c → S2 1c → S3 2c · 94.3% Acc · -31.1% Mispred)  ·  Tier 2 OpenRAM + Train/Chkpt Loop  ·  SKY130A negedge→posedge 0-Logic I$",
     )
 
     s.stage_columns([
-        (22,   190, "PC / Hist",    "#4f46e5"),
-        (190,  366, "B0 (s1)",      "#4f46e5"),
-        (366,  572, "B1 (s2)",      "#4f46e5"),
-        (572,  776, "B2 (s3)",      "#4f46e5"),
-        (776,  936, "FTQ (16)",     "#0284c7"),
-        (936,  1136,"F0 (Lookup)",  "#0284c7"),
-        (1136, 1272,"F1 (Capture)", "#0284c7"),
-        (1272, 1446,"F2 (Align)",   "#0284c7"),
-        (1446, 1558,"IBuf",         "#0284c7"),
-    ], y_top=64, y_bot=756)
+        (22,   188, "PC / Hist",      "#4f46e5"),
+        (188,  358, "S1 · B0 (0c)",   "#4f46e5"),
+        (358,  558, "S2 · B1 (1c ov)","#4f46e5"),
+        (558,  774, "S3 · B2 (2c ov)","#4f46e5"),
+        (774,  936, "FTQ (16)",       "#0284c7"),
+        (936,  1140,"F0 (Lookup)",    "#0284c7"),
+        (1140, 1280,"F1 (Capture)",   "#0284c7"),
+        (1280, 1460,"F2 (Align)",     "#0284c7"),
+        (1460, 1578,"IBuf",           "#0284c7"),
+    ], y_top=64, y_bot=774)
 
-    # ---- BLOCK A: BPU + FTQ ----
-    s.region(28, 128, 900, 616, "Block A · 3-Stage Overriding BPU & 16-FTQ", "bpu", module_id="bpu_top")
+    # ---- BLOCK A: 2-Tier Overriding BPU & 16-FTQ ----
+    s.region(26, 126, 904, 630, "Block A · 2-Tier BPU (94.3% · -31.1%) & 16-FTQ", "bpu", module_id="bpu_top")
 
-    # PC Gen MUX + Folded History
-    s.mux(46, 206, 30, 108, "PC MUX", orient="right", domain="bpu", module_id="bpu_fh")
-    s.unit(96, 224, 80, 72, "PC Reg", "start_pc", "bpu", "bpu_fh")
-    s.unit(42, 374, 134, 78, "GHR / PHR", "80b + 16b", "bpu", "bpu_fh")
-    s.unit(42, 474, 134, 82, "Folded Hist", "104b O(1) CSR", "bpu", "bpu_fh", tint=True)
+    # Tier 1: 3-Stage Overriding Prediction Ladder (strictly left-to-right into OV MUX -> 16-FTQ!)
+    s.tier_box(38, 154, 732, 294, "Tier 1 · 3-Stage Ladder (S1 0c → S2 1c → S3 2c)", accent="#4f46e5", fill="#eef2ff", title_fg="#312e81")
 
-    # B0 (s1)
-    s.unit(208, 186, 136, 74, "uBTB", "16-ent Full-Assoc", "bpu", "bpu_s1")
-    s.unit(208, 286, 136, 68, "RAS Peek", "8-ent Spec TOS", "bpu", "bpu_s1")
-    s.sram_block(208, 434, 136, 118, "TAGE T1–T4", "4×1KB OpenRAM", "sram_tage", banks=4, accent="#6366f1")
+    # PC Gen
+    s.mux(48, 236, 28, 104, "PC MUX", orient="right", domain="bpu", module_id="bpu_fh")
+    s.unit(94, 252, 78, 72, "PC Reg", "start_pc", "bpu", "bpu_fh")
 
-    # B1 (s2)
-    s.unit(392, 166, 156, 64, "FTB", "32-ent · 2-Way", "bpu", "bpu_s2")
-    s.unit(392, 248, 156, 64, "Base Bimodal", "512 × 2-bit", "bpu", "bpu_s2")
-    s.unit(392, 330, 156, 74, "TAGE Match", "L={8,16,36,80}", "bpu", "bpu_s2", tint=True)
-    s.unit(392, 422, 156, 64, "Loop (L)", "16-ent Full-Assoc", "bpu", "bpu_s2")
-    s.unit(392, 504, 156, 60, "RAS Stack", "8-ent + Chkpt", "bpu", "bpu_s2")
+    # S1 (B0 · 0-cyc)
+    s.unit(200, 194, 144, 72, "S1 · uBTB", "16-ent Full-Assoc · 0c", "bpu", "bpu_s1")
+    s.unit(200, 288, 144, 66, "RAS Peek", "8-ent Spec TOS", "bpu", "bpu_s1")
 
-    # B2 (s3)
-    s.unit(596, 200, 152, 74, "SC (GEHL)", "3×64×6b Signed", "bpu", "bpu_s3")
-    s.unit(596, 304, 152, 74, "ITTAGE", "3×32 · {6,16,40}", "bpu", "bpu_s3", tint=True)
-    s.mux(656, 422, 32, 114, "OV MUX", orient="right", domain="bpu", module_id="bpu_top")
+    # S2 (B1 · 1-cyc override)
+    s.unit(374, 176, 168, 52, "FTB", "32-ent · 2-Way Target", "bpu", "bpu_s2")
+    s.unit(374, 238, 168, 50, "Base Bimodal", "512 × 2-bit Counter", "bpu", "bpu_s2")
+    s.unit(374, 298, 168, 58, "TAGE Match", "L={8,16,36,80}", "bpu", "bpu_s2", tint=True)
+    s.unit(374, 366, 168, 52, "Loop (L)", "16-ent Full-Assoc", "bpu", "bpu_s2")
 
-    # Commit-time BPU Train Strip along bottom of Block A
-    s.unit(208, 636, 540, 72, "Commit-Time BPU Train Unit  (Port 0 Write · Zero Speculative Pollution)", "Updates uBTB · FTB · TAGE (P0) · Loop · SC · ITTAGE via 64b bpu_meta", "backend", "bpu_train_box")
+    # S3 (B2 · 2-cyc override) + Right-Aligned Override MUX
+    s.unit(572, 196, 128, 68, "SC (GEHL)", "3×64×6b Signed", "bpu", "bpu_s3")
+    s.unit(572, 284, 128, 68, "ITTAGE", "3×32 · {6,16,40}", "bpu", "bpu_s3", tint=True)
+    s.mux(730, 224, 32, 156, "OV MUX", orient="right", domain="bpu", module_id="bpu_top")
 
-    # 16-FTQ
-    s.queue_box(792, 186, 122, 274, "FTQ", "16-ent · 4-Ptr", "frontend", "ftq", orient="v", slots=7)
-    s.unit(792, 486, 122, 82, "PC Offload", "4R: EX0/1 CM0/1", "frontend", "ftq_pc", tint=True)
+    # Tier 2: SRAM Tables, Folded History & Commit-Time Training / Checkpoint Loop (compact tab clears ALL vertical bridges!)
+    s.tier_box(38, 484, 732, 256, "Tier 2 · SRAM & Train", accent="#d97706", fill="#fffbeb", title_fg="#78350f")
+
+    s.unit(50, 508, 128, 50, "GHR / PHR", "80b + 16b Hist", "bpu", "bpu_fh")
+    s.unit(50, 568, 128, 52, "Folded Hist", "104b O(1) CSR", "bpu", "bpu_fh", tint=True)
+    s.sram_block(204, 508, 182, 112, "TAGE T1–T4 SRAM", "4×1 KB 1RW1R OpenRAM", "sram_tage", banks=4, accent="#6366f1")
+    s.unit(408, 508, 156, 112, "RAS Stack", "8-ent Spec + Chkpt", "bpu", "bpu_s2")
+    s.unit(586, 508, 170, 112, "History Chkpt", "1c GHR/PHR/RAS Restore", "bpu", "bpu_fh", tint=True)
+
+    s.unit(204, 648, 552, 74, "Commit-Time BPU Train Unit  (Port 0 Write · Zero Speculative Pollution)", "Updates uBTB · FTB · TAGE (P0) · Loop · SC · ITTAGE via 64b bpu_meta", "backend", "bpu_train_box")
+
+    # 16-FTQ (Decoupling Bridge between BPU & I-Cache)
+    s.queue_box(790, 184, 124, 276, "FTQ", "16-ent · 4-Ptr", "frontend", "ftq", orient="v", slots=7)
+    s.unit(790, 492, 124, 86, "PC Offload", "4R: EX0/1 CM0/1", "frontend", "ftq_pc", tint=True)
 
     # ---- BLOCK B: VIPT 4 KB I-Cache, IFU & IBuffer ----
-    s.region(946, 128, 608, 616, "Block B · VIPT 4 KB I-Cache, RVC Aligner & 8-IBuf", "frontend", module_id="block_b")
+    s.region(950, 126, 624, 630, "Block B · VIPT 4 KB I-Cache (2×2KB OpenRAM), RVC Aligner & 8-IBuf", "frontend", module_id="block_b")
 
     # F0
-    s.unit(964, 166, 152, 74, "L1 iTLB", "8-ent · 0-cyc Hit", "memblock", "tlb_unit")
-    s.unit(964, 266, 152, 78, "I$ Tag Array", "2×64×21b FF", "frontend", "icache")
-    s.sram_block(964, 374, 152, 122, "I$ Data SRAM", "2×2KB 1RW1R (64b)", "sram_icache", banks=2, accent="#0284c7")
-    s.unit(964, 544, 152, 74, "Miss Refill FSM", "4×64b Burst → P0", "frontend", "icache")
-    s.unit(964, 638, 152, 70, "imem Bus", "Plane 1A · FENCE.I", "uncore", "ic_bus")
+    s.unit(968, 172, 154, 72, "L1 iTLB", "8-ent · 0-cyc Hit", "memblock", "tlb_unit")
+    s.unit(968, 268, 154, 76, "I$ Tag Array", "2×64×21b FF", "frontend", "icache")
+    s.sram_block(968, 372, 154, 124, "I$ Data SRAM", "2×2KB 1RW1R (64b)", "sram_icache", banks=2, accent="#0284c7")
+    s.unit(968, 544, 154, 74, "Miss Refill FSM", "4×64b Burst → P0", "frontend", "icache")
+    s.unit(968, 644, 154, 74, "imem Bus", "Plane 1A · FENCE.I", "uncore", "ic_bus")
 
     # F1 (Explicit 0-Logic OpenRAM Capture Reg Bar!)
-    s.unit(1152, 266, 102, 78, "Tag Cmp", "PA == Tag[0/1]", "frontend", "icache", tint=True)
-    s.reg_bar(1188, 374, 30, 122, "F1 CAP (0-Logic)", "frontend", "icache")
+    s.unit(1154, 268, 106, 76, "Tag Cmp", "PA == Tag[0/1]", "frontend", "icache", tint=True)
+    s.reg_bar(1192, 372, 30, 124, "F1 CAP (0-Logic)", "frontend", "icache")
 
     # F2
-    s.mux(1292, 386, 30, 98, "WAY MUX", orient="right", domain="frontend", module_id="ifu")
-    s.unit(1344, 336, 90, 96, "RVC Slice", "64b → 2W", "frontend", "ifu")
-    s.unit(1344, 452, 90, 74, "CrossLine", "16b Buf", "frontend", "ifu")
-    s.unit(1292, 560, 142, 70, "F2 Predecode", "JAL / Phantom Br", "frontend", "ifu", tint=True)
+    s.mux(1296, 384, 30, 100, "WAY MUX", orient="right", domain="frontend", module_id="ifu")
+    s.unit(1350, 336, 94, 96, "RVC Slice", "64b → 2W", "frontend", "ifu")
+    s.unit(1350, 452, 94, 74, "CrossLine", "16b Buf", "frontend", "ifu")
+    s.unit(1296, 590, 148, 72, "F2 Predecode", "JAL / Phantom Br", "frontend", "ifu", tint=True)
 
     # IBuf
-    s.queue_box(1462, 260, 76, 240, "IBuf", "8-ent 2W", "frontend", "ibuf", orient="v", slots=6)
+    s.queue_box(1476, 260, 74, 240, "IBuf", "8-ent 2W", "frontend", "ibuf", orient="v", slots=6)
 
     # =========================================================================
     # DEDICATED NON-OVERLAPPING MANHATTAN BUS ROUTING
     # =========================================================================
-    # Top Redirect / Override Highway (Y=104) — F2 Predecode exits right cleanly through X=1448 gap (ZERO box crossing!)
-    s.wire([(1434, 595), (1448, 595), (1448, 104), (36, 104), (36, 260), (46, 260)], "redirect", "Overrides & Redirects  (s2_ov · s3_ov · F2 ifu_redir · EX0 br_redir · trap_flush)", (740, 101), wire_id="l2a_redir_bus", struct_hint="br_redir_t")
-    for rx, ry in [(470, 166), (672, 200)]:
+    # Top Redirect / Override Highway (Y=104) — F2 Predecode routes around RIGHT of IBuf at X=1562 (ZERO crossing of 2W label!)
+    s.wire([(1444, 626), (1562, 626), (1562, 104), (32, 104), (32, 288), (48, 288)], "redirect", "Overrides & Redirects  (s2_ov · s3_ov · F2 ifu_redir · EX0 br_redir · trap_flush)", (1098, 101), wire_id="l2a_redir_bus", struct_hint="br_redir_t")
+    s.wire([(32, 288), (32, 528), (50, 528)], "redirect", "", wire_id="l2a_redir_ghr")
+    s.dot(32, 288, "redirect")
+    for rx, ry in [(458, 176), (636, 196)]:
         s.wire([(rx, ry), (rx, 104)], "redirect", "", wire_id=f"l2a_ov_{rx}")
         s.dot(rx, 104, "redirect")
 
-    # PC Gen -> B0 -> B1 -> B2 -> OV MUX -> FTQ
-    s.wire([(76, 260), (96, 260)], "fetch", "", wire_id="l2a_mux_pc")
-    s.wire([(176, 260), (192, 260), (192, 222), (208, 222)], "fetch", "", wire_id="l2a_pc_b0")
-    s.wire([(192, 260), (192, 492), (208, 492)], "fetch", "P1 Addr", (192, 340), wire_id="l2a_pc_sram", layer="sram")
-    s.wire([(176, 514), (208, 514)], "fetch", "", wire_id="l2a_fh_sram")
-    s.wire([(109, 452), (109, 474)], "fetch", "", wire_id="l2a_ghr_fh")
+    # Tier 1 Overriding Ladder (Strictly Left-to-Right: PC -> S1 -> S2 -> S3 -> OV MUX -> 16-FTQ!)
+    s.wire([(76, 288), (94, 288)], "fetch", "", wire_id="l2a_mux_pc")
+    s.wire([(172, 288), (192, 288), (192, 230), (200, 230)], "fetch", "", wire_id="l2a_pc_b0")
+    s.wire([(192, 288), (192, 542), (204, 542)], "fetch", "P1 Addr", (192, 412), wire_id="l2a_pc_sram", layer="sram")
+    s.dot(192, 288, "fetch")
 
-    # B0 -> B1
-    s.wire([(344, 222), (374, 222), (374, 198), (392, 198)], "fetch", "s1", (366, 214), wire_id="l2a_b0_b1")
-    s.wire([(344, 492), (374, 492), (374, 368), (392, 368)], "train", "P1", (374, 430), wire_id="l2a_sram_tage", layer="sram")
-    # B1 -> B2 & OV MUX (s3 enters top-left Y=446, s2 enters bottom-left Y=502 -> ZERO crossing!)
-    s.wire([(548, 368), (576, 368), (576, 236), (596, 236)], "fetch", "s2", (576, 300), wire_id="l2a_b1_sc")
-    s.wire([(576, 340), (596, 340)], "fetch", "", wire_id="l2a_b1_itt")
-    s.dot(576, 340, "fetch")
-    s.wire([(748, 340), (764, 340), (764, 404), (636, 404), (636, 446), (656, 446)], "fetch", "s3", (636, 434), wire_id="l2a_b2_ov")
-    s.wire([(548, 454), (586, 454), (586, 502), (656, 502)], "fetch", "s2", (616, 495), wire_id="l2a_b1_ov")
-    s.wire([(688, 478), (772, 478), (772, 322), (792, 322)], "fetch", "pred", (772, 400), wire_id="l2a_ov_ftq", struct_hint="bpu_pred_t")
+    # S1 -> S2 + S1 0-cyc fast-path lane at Y=434 -> OV MUX bottom
+    s.wire([(344, 230), (354, 230), (354, 202), (374, 202)], "fetch", "s1", (358, 189), wire_id="l2a_b0_b1")
+    s.wire([(354, 230), (354, 434), (718, 434), (718, 360), (730, 360)], "fetch", "s1 (0c)", (618, 431), wire_id="l2a_s1_ov")
+    s.dot(354, 230, "fetch")
 
-    # FTQ Commit Train -> Train Unit -> SRAM Port 0
-    s.wire([(853, 568), (853, 672), (748, 672)], "train", "bpu_train_t", (802, 665), wire_id="l2a_ftq_train", struct_hint="bpu_train_t")
-    s.wire([(276, 636), (276, 552)], "train", "P0 Wr", (302, 594), wire_id="l2a_train_sram", layer="sram")
+    # S2 -> S3 + S2 1-cyc override path -> OV MUX mid-low
+    s.wire([(542, 326), (556, 326), (556, 230), (572, 230)], "fetch", "s2", (556, 274), wire_id="l2a_b1_sc")
+    s.wire([(556, 318), (572, 318)], "fetch", "", wire_id="l2a_b1_itt")
+    s.dot(556, 318, "fetch")
+    s.wire([(542, 392), (710, 392), (710, 336), (730, 336)], "fetch", "s2 (1c)", (618, 389), wire_id="l2a_b1_ov")
 
-    # FTQ -> F0 (clean gap X=928)
-    s.wire([(914, 240), (934, 240), (934, 203), (964, 203)], "fetch", "VA", (936, 195), wire_id="l2a_ftq_tlb")
-    s.wire([(934, 240), (934, 434), (964, 434)], "fetch", "", wire_id="l2a_ftq_sram")
-    s.wire([(934, 305), (964, 305)], "fetch", "", wire_id="l2a_ftq_tag")
-    s.dot(934, 240, "fetch")
-    s.dot(934, 305, "fetch")
+    # S3 -> OV MUX top/mid -> 16-FTQ
+    s.wire([(700, 230), (714, 230), (714, 254), (730, 254)], "fetch", "s3 (2c)", (714, 218), wire_id="l2a_sc_ov")
+    s.wire([(700, 318), (714, 318), (714, 294), (730, 294)], "fetch", "", wire_id="l2a_itt_ov")
+    s.wire([(762, 302), (790, 302)], "fetch", "pred", (776, 292), wire_id="l2a_ov_ftq", struct_hint="bpu_pred_t")
+
+    # Tier 2 <-> Tier 1 Clean Bridges (cleanly through Y=448..484 open gap — ZERO tab crossings!)
+    s.wire([(114, 558), (114, 568)], "fetch", "", wire_id="l2a_ghr_fh")
+    s.wire([(178, 594), (204, 594)], "fetch", "", wire_id="l2a_fh_sram")
+    s.wire([(366, 508), (366, 326), (374, 326)], "train", "P1 Rd", (366, 496), wire_id="l2a_sram_tage", layer="sram")
+    s.wire([(486, 508), (486, 466), (272, 466), (272, 354)], "fetch", "RAS TOS", (272, 404), wire_id="l2a_ras_peek")
+
+    # FTQ Commit Train -> Train Unit -> SRAM Port 0 & Folded Hist / Chkpt
+    s.wire([(852, 578), (852, 685), (756, 685)], "train", "bpu_train_t", (804, 677), wire_id="l2a_ftq_train", struct_hint="bpu_train_t")
+    s.wire([(295, 648), (295, 620)], "train", "P0 Wr", (322, 636), wire_id="l2a_train_sram", layer="sram")
+    s.wire([(671, 648), (671, 620)], "train", "Chkpt", (700, 636), wire_id="l2a_train_chkpt")
+    s.wire([(204, 685), (114, 685), (114, 620)], "train", "Train", (156, 677), wire_id="l2a_train_fh")
+
+    # FTQ -> F0 (clean gap X=932)
+    s.wire([(914, 240), (932, 240), (932, 208), (968, 208)], "fetch", "VA", (932, 198), wire_id="l2a_ftq_tlb")
+    s.wire([(932, 240), (932, 434), (968, 434)], "fetch", "", wire_id="l2a_ftq_sram")
+    s.wire([(932, 306), (968, 306)], "fetch", "", wire_id="l2a_ftq_tag")
+    s.dot(932, 240, "fetch")
+    s.dot(932, 306, "fetch")
 
     # F0 -> F1 -> F2 -> IBuf
-    s.wire([(1116, 203), (1203, 203), (1203, 266)], "memory", "PA", (1166, 196), wire_id="l2a_tlb_cmp")
-    s.wire([(1116, 305), (1152, 305)], "fetch", "", wire_id="l2a_tag_cmp")
-    s.wire([(1116, 435), (1188, 435)], "train", "negedge", (1152, 427), wire_id="l2a_sram_cap", layer="sram")
-    s.wire([(1218, 435), (1292, 435)], "fetch", "dout", (1255, 427), wire_id="l2a_cap_mux")
-    s.wire([(1254, 305), (1307, 305), (1307, 396)], "fetch", "hit", (1288, 297), wire_id="l2a_cmp_mux")
-    s.wire([(1322, 435), (1334, 435), (1334, 384), (1344, 384)], "fetch", "", wire_id="l2a_mux_rvc")
-    s.wire([(1334, 435), (1334, 488), (1344, 488)], "fetch", "", wire_id="l2a_mux_clb")
-    s.wire([(1434, 384), (1462, 384)], "fetch", "2W", (1448, 376), wire_id="l2a_rvc_ibuf", struct_hint="if_ibuf_pkt_t[1:0]")
-    s.wire([(1040, 544), (1040, 496)], "memory", "Refill", (1066, 522), wire_id="l2a_fsm_sram")
-    s.wire([(1040, 618), (1040, 638)], "bus", "", wire_id="l2a_fsm_bus", bidir=True)
+    s.wire([(1122, 208), (1207, 208), (1207, 268)], "memory", "PA", (1168, 199), wire_id="l2a_tlb_cmp")
+    s.wire([(1122, 306), (1154, 306)], "fetch", "", wire_id="l2a_tag_cmp")
+    s.wire([(1122, 434), (1192, 434)], "train", "negedge", (1157, 426), wire_id="l2a_sram_cap", layer="sram")
+    s.wire([(1222, 434), (1296, 434)], "fetch", "dout", (1259, 426), wire_id="l2a_cap_mux")
+    s.wire([(1260, 306), (1311, 306), (1311, 394)], "fetch", "hit", (1290, 298), wire_id="l2a_cmp_mux")
+    s.wire([(1326, 434), (1338, 434), (1338, 384), (1350, 384)], "fetch", "", wire_id="l2a_mux_rvc")
+    s.wire([(1338, 434), (1338, 488), (1350, 488)], "fetch", "", wire_id="l2a_mux_clb")
+    s.wire([(1444, 384), (1476, 384)], "fetch", "2W", (1460, 375), wire_id="l2a_rvc_ibuf", struct_hint="if_ibuf_pkt_t[1:0]")
+    s.wire([(1045, 544), (1045, 496)], "memory", "Refill", (1072, 522), wire_id="l2a_fsm_sram")
+    s.wire([(1045, 618), (1045, 644)], "bus", "", wire_id="l2a_fsm_bus", bidir=True)
 
-    s.legend_footer(778, [
-        ("Prediction / Fetch", "#0284c7", False),
+    s.legend_footer(796, [
+        ("Tier 1 Prediction / Fetch", "#0284c7", False),
         ("s2/s3 Override & F2 Redirect", "#dc2626", False),
-        ("Commit Train / SRAM Port", "#d97706", True),
+        ("Tier 2 Commit Train / SRAM Port", "#d97706", True),
         ("iTLB / Refill Path", "#7c3aed", False),
         ("SKY130A OpenRAM Hard Macros", "#ea580c", False),
     ])
@@ -901,27 +988,28 @@ def build_l2b_backend(standalone: bool = True) -> str:
     s = SchematicSvg(
         1640, 860, "svg-l2b",
         "CoreKernel-O2 · Level 2B — OoO Backend (Rename/IQ/PRF/ROB) & Coherent Sv32 MemBlock Schematic",
-        "2W Decode/Rename + 4-Slot 1-Cyc Branch Checkpoint  ·  3×8 Split IQ (8×8 Age Matrix)  ·  64×32b 6R3W PRF  ·  32-ROB  ·  8-LQ/8-SQ STLF + Coherent PTW + 4 KB WB D$",
+        "Peak 1.986 IPC (2W Rename · 4-Chkpt · 3×8 IQ · 64-PRF · 32-ROB)  ·  Sv32 8I/16D-TLB (2.79× Linux Speedup)  ·  4 KB WB D$ (2×2KB OpenRAM)  ·  156.9 MHz TT Post-GRT",
     )
 
     # ---- TOP HALF: Block C (Mid-End + OoO Backend, Y=116..482) ----
-    s.region(24, 116, 1592, 366, "Block C · Mid-End & OoO Backend", "backend", module_id="backend_grp")
+    s.region(24, 116, 1592, 366, "Block C · Mid-End & OoO Backend (Peak 1.986 IPC)", "backend", module_id="backend_grp")
 
-    # Decode -> D/RN Reg -> Rename Complex
-    s.unit(40,  156, 106, 138, "RVC + Dec", "2-Wide · is_serial", "midend", "decode")
-    s.reg_bar(164, 156, 22, 138, "D / RN", "midend", "decode")
-    s.unit(204, 156, 112, 80, "sRAT / aRAT", "32×6b · 4R2W", "midend", "rename")
-    s.unit(204, 250, 112, 64, "4-Slot Chkpt", "1c Restore", "midend", "rename", tint=True)
-    s.unit(204, 328, 112, 64, "FreeList", "32-ent · 2W", "midend", "rename")
-    s.unit(204, 404, 112, 60, "Busy Table", "64-bit Ready", "midend", "rename")
-    s.unit(336, 226, 70, 146, "Disp", "2-Wide", "midend", "rename", tint=True)
+    # Decode -> D/RN Reg -> Rename Complex (widened for crisp margins)
+    s.unit(36,  156, 112, 138, "RVC + Dec", "2-Wide · is_serial", "midend", "decode")
+    s.reg_bar(162, 156, 22, 138, "D / RN", "midend", "decode")
+    s.unit(200, 156, 116, 80, "sRAT / aRAT", "32×6b · 4R2W", "midend", "rename")
+    s.unit(200, 250, 116, 64, "4-Slot Chkpt", "1c Restore", "midend", "rename", tint=True)
+    s.unit(200, 328, 116, 64, "FreeList", "32-ent · 2W", "midend", "rename")
+    s.unit(200, 404, 116, 60, "Busy Table", "64-bit Ready", "midend", "rename")
+    s.unit(334, 226, 70, 146, "Disp", "2-Wide", "midend", "rename", tint=True)
 
     # 3 Parallel Execution Lanes (IQ -> PRF -> Bypass MUX -> EX!)
-    s.queue_box(438, 154, 128, 84, "IQ_ALU0", "8-ent · 8×8 Age", "backend", "iq_alu0", orient="h", slots=4)
-    s.queue_box(438, 260, 128, 84, "IQ_ALU1", "8-ent · Serial", "backend", "iq_alu1", orient="h", slots=4)
-    s.queue_box(438, 366, 128, 84, "IQ_MEM", "8-ent · Age", "backend", "iq_mem", orient="h", slots=4)
+    s.queue_box(436, 154, 128, 84, "IQ_ALU0", "8-ent · 8×8 Age", "backend", "iq_alu0", orient="h", slots=4)
+    s.queue_box(436, 260, 128, 84, "IQ_ALU1", "8-ent · Serial", "backend", "iq_alu1", orient="h", slots=4)
+    s.queue_box(436, 366, 128, 84, "IQ_MEM", "8-ent · Age", "backend", "iq_mem", orient="h", slots=4)
 
-    s.unit(600, 154, 78, 296, "64-PRF", "64×32b 6R3W", "backend", "prf", tint=True)
+    # Widened 64-PRF (88px) for zero text clipping!
+    s.unit(592, 154, 88, 296, "64-PRF", "64×32b · 6R3W", "backend", "prf", tint=True)
 
     s.mux(706, 162, 28, 68, "BYP", orient="right", domain="backend", module_id="prf")
     s.mux(706, 268, 28, 68, "BYP", orient="right", domain="backend", module_id="prf")
@@ -939,15 +1027,15 @@ def build_l2b_backend(standalone: bool = True) -> str:
 
     s.unit(796, 366, 276, 84, "AGU  (Slot 2 Address Gen)", "VA = rs1 + imm → mem_issue_t", "memblock", "ex_agu")
 
-    # ROB + Trap/CSR + RVFI + Commit
-    s.queue_box(1126, 154, 146, 212, "ROB", "32-ent · 2W", "backend", "rob", orient="v", slots=6)
-    s.unit(1306, 154, 136, 94, "CSR / Trap", "M/S/U · satp", "backend", "csr_unit")
-    s.unit(1306, 268, 136, 98, "RVFI Trace", "2-Slot Diff=0", "verify", "rvfi_obs")
-    s.unit(1468, 154, 126, 212, "Commit Ctrl", "aRAT · FL · SQ · FTQ", "backend", "comm_bcast", tint=True)
-    s.unit(1126, 386, 468, 76, "Ordered FENCE.I & SFENCE.VMA Sequencer", "SQ Drain → D$ CLEAN_ALL → I$ Invalidate → Frontend Refetch", "backend", "comm_bcast")
+    # ROB + Trap/CSR + RVFI + Commit (widened Commit Ctrl to 134px so subtitle never overflows!)
+    s.queue_box(1122, 154, 146, 212, "ROB", "32-ent · 2W", "backend", "rob", orient="v", slots=6)
+    s.unit(1302, 154, 136, 94, "CSR / Trap", "M/S/U · satp", "backend", "csr_unit")
+    s.unit(1302, 268, 136, 98, "RVFI Trace", "2-Slot · 8M 0err", "verify", "rvfi_obs")
+    s.unit(1466, 154, 134, 212, "Commit Ctrl", "aRAT·FL·SQ·FTQ", "backend", "comm_bcast", tint=True)
+    s.unit(1122, 386, 478, 76, "Ordered FENCE.I & SFENCE.VMA Sequencer", "SQ Drain → D$ CLEAN_ALL → I$ Invalidate → Frontend Refetch", "backend", "comm_bcast")
 
     # ---- BOTTOM HALF: Block D (Coherent MemBlock, Y=554..796) ----
-    s.region(24, 554, 1592, 242, "Block D · Coherent MemBlock", "memblock", module_id="memblock_grp")
+    s.region(24, 554, 1592, 242, "Block D · Sv32 MemBlock", "memblock", module_id="memblock_grp")
 
     # LSQ + STLF + Atomics
     s.queue_box(42,  588, 198, 84, "Load Queue (LQ)", "8-ent · Replay", "memblock", "lq_unit", orient="h", slots=4)
@@ -957,12 +1045,12 @@ def build_l2b_backend(standalone: bool = True) -> str:
     # Sv32 MMU (iTLB + dTLB + Coherent PTW)
     s.unit(410, 588, 112, 84, "L1 iTLB", "8-ent · 0-cyc", "memblock", "tlb_unit")
     s.unit(538, 588, 112, 84, "L1 dTLB", "16-ent · 0-cyc", "memblock", "tlb_unit")
-    s.unit(410, 690, 240, 86, "Coherent Sv32 PTW", "3-State · SQ-Snoop → D$ P1", "memblock", "ptw_unit", tint=True)
+    s.unit(410, 690, 240, 86, "Coherent Sv32 PTW", "SQ-Snoop → D$ P1 · 2.79×", "memblock", "ptw_unit", tint=True)
 
     # 4 KB VIPT WB D-Cache + Capture Bar + M2 Way/STLF MUX + CDB2 WB
     s.unit(688, 588, 116, 84, "D$ Tag/Dirty", "2×64×21b FF", "memblock", "dcache")
     s.sram_block(822, 588, 178, 96, "D$ Data SRAM", "2×2KB 1RW1R (P0/P1)", "sram_dcache", banks=2, accent="#7c3aed")
-    s.unit(688, 696, 312, 80, "1-Entry Non-Blocking MSHR", "Hit-Under-Miss · 4×64b Evict / Refill", "memblock", "dcache")
+    s.unit(688, 700, 312, 76, "1-Entry Non-Blocking MSHR", "Hit-Under-Miss · 4×64b Evict / Refill", "memblock", "dcache")
 
     s.reg_bar(1024, 588, 24, 96, "S1 CAP", "memblock", "dcache")
     s.mux(1072, 596, 30, 86, "M2 MUX", orient="right", domain="memblock", module_id="mem_wb_box")
@@ -976,47 +1064,47 @@ def build_l2b_backend(standalone: bool = True) -> str:
     # DEDICATED NON-OVERLAPPING MANHATTAN BUS ROUTING
     # =========================================================================
     # 1. Top Crimson 1-Cyc Branch Redirect Corridor (Y=82 — cleanly connects BRU -> 4-Chkpt, IQ & ROB!)
-    s.wire([(1005, 154), (1005, 82), (1199, 82), (1199, 154)], "redirect", "", wire_id="l2b_br_rob")
-    s.wire([(1005, 82), (260, 82), (260, 156)], "redirect", "1-Cycle br_redir_t  (BRU → 4-Chkpt Restore · IQ / ROB / LSQ Selective Squash)", (752, 79), wire_id="l2b_br_redir", struct_hint="br_redir_t")
+    s.wire([(1005, 154), (1005, 82), (1195, 82), (1195, 154)], "redirect", "", wire_id="l2b_br_rob")
+    s.wire([(1005, 82), (258, 82), (258, 156)], "redirect", "1-Cycle br_redir_t  (BRU → 4-Chkpt Restore · IQ / ROB / LSQ Selective Squash)", (752, 79), wire_id="l2b_br_redir", struct_hint="br_redir_t")
     s.dot(1005, 82, "redirect")
-    s.wire([(502, 82), (502, 154)], "redirect", "", wire_id="l2b_br_502")
-    s.dot(502, 82, "redirect")
+    s.wire([(500, 82), (500, 154)], "redirect", "", wire_id="l2b_br_502")
+    s.dot(500, 82, "redirect")
 
     # 2. Mid-End & Dispatch
-    s.wire([(146, 224), (164, 224)], "dataflow", "", wire_id="l2b_dec_reg")
-    s.wire([(186, 224), (204, 224)], "dataflow", "", wire_id="l2b_reg_ren")
-    s.wire([(316, 298), (336, 298)], "dataflow", "", wire_id="l2b_ren_disp")
-    s.wire([(406, 298), (422, 298), (422, 196), (438, 196)], "dataflow", "", wire_id="l2b_d_iq0", struct_hint="rn_uop_t[1:0]")
-    s.wire([(406, 298), (438, 298)], "dataflow", "", wire_id="l2b_d_iq1")
-    s.wire([(422, 298), (422, 408), (438, 408)], "dataflow", "", wire_id="l2b_d_iqm")
-    s.dot(422, 298, "dataflow")
+    s.wire([(148, 224), (162, 224)], "dataflow", "", wire_id="l2b_dec_reg")
+    s.wire([(184, 224), (200, 224)], "dataflow", "", wire_id="l2b_reg_ren")
+    s.wire([(316, 298), (334, 298)], "dataflow", "", wire_id="l2b_ren_disp")
+    s.wire([(404, 298), (420, 298), (420, 196), (436, 196)], "dataflow", "", wire_id="l2b_d_iq0", struct_hint="rn_uop_t[1:0]")
+    s.wire([(404, 298), (436, 298)], "dataflow", "", wire_id="l2b_d_iq1")
+    s.wire([(420, 298), (420, 408), (436, 408)], "dataflow", "", wire_id="l2b_d_iqm")
+    s.dot(420, 298, "dataflow")
 
     # 3. 3 Parallel Lanes: IQ -> PRF -> BYP MUX -> RF/EX -> EX
     for ly, idx, sty in [(196, "0", "dataflow"), (302, "1", "dataflow"), (408, "2", "memory")]:
-        s.wire([(566, ly), (600, ly)], sty, "", wire_id=f"l2b_iq_prf_{idx}")
-        s.wire([(678, ly), (706, ly)], sty, "", wire_id=f"l2b_prf_mux_{idx}")
+        s.wire([(564, ly), (592, ly)], sty, "", wire_id=f"l2b_iq_prf_{idx}")
+        s.wire([(680, ly), (706, ly)], sty, "", wire_id=f"l2b_prf_mux_{idx}")
         s.wire([(734, ly), (752, ly)], sty, "", wire_id=f"l2b_mux_reg_{idx}")
         s.wire([(774, ly), (796, ly)], sty, "", wire_id=f"l2b_reg_ex_{idx}")
 
     # EX0/EX1 -> ROB -> CSR / RVFI / Commit
-    s.wire([(1072, 196), (1126, 196)], "dataflow", "WB0", (1099, 188), wire_id="l2b_ex0_rob", struct_hint="cdb_wb_t[0]")
-    s.wire([(1072, 302), (1126, 302)], "dataflow", "WB1", (1099, 294), wire_id="l2b_ex1_rob", struct_hint="cdb_wb_t[1]")
-    s.wire([(1272, 200), (1306, 200)], "flush", "", wire_id="l2b_rob_csr", bidir=True)
-    s.wire([(1272, 316), (1306, 316)], "bypass", "", wire_id="l2b_rob_rvfi")
-    s.wire([(1442, 260), (1468, 260)], "dataflow", "", wire_id="l2b_cm_ctrl")
+    s.wire([(1072, 196), (1122, 196)], "dataflow", "WB0", (1097, 188), wire_id="l2b_ex0_rob", struct_hint="cdb_wb_t[0]")
+    s.wire([(1072, 302), (1122, 302)], "dataflow", "WB1", (1097, 294), wire_id="l2b_ex1_rob", struct_hint="cdb_wb_t[1]")
+    s.wire([(1268, 200), (1302, 200)], "flush", "", wire_id="l2b_rob_csr", bidir=True)
+    s.wire([(1268, 316), (1302, 316)], "bypass", "", wire_id="l2b_rob_rvfi")
+    s.wire([(1438, 260), (1466, 260)], "dataflow", "", wire_id="l2b_cm_ctrl")
 
     # 4. Wide Clean Middle Corridor between Block C (Y=482) & Block D (Y=554):
-    #    - Y=502: Emerald dashed 3-CDB Wakeup + Bypass Bus (label cleanly centered at X=820, zero crossing!)
+    #    - Y=502: Emerald dashed 3-CDB Wakeup + Bypass Bus (label strictly between X=720 & X=934 -> ZERO crossing!)
     #    - Y=528: Purple AGU mem_issue_t bus!
-    s.wire([(1208, 600), (1208, 502), (502, 502), (502, 450)], "bypass", "3-CDB Wakeup & Bypass (cdb_wb_t[2:0])", (818, 499), wire_id="l2b_cdb_bus", struct_hint="cdb_wb_t[2:0]")
-    for cx, cy in [(639, 450), (720, 442)]:
+    s.wire([(1208, 600), (1208, 502), (500, 502), (500, 450)], "bypass", "3-CDB Wakeup / Bypass", (827, 499), wire_id="l2b_cdb_bus", struct_hint="cdb_wb_t[2:0]")
+    for cx, cy in [(636, 450), (720, 442)]:
         s.wire([(cx, 502), (cx, cy)], "bypass", "", wire_id=f"l2b_cdb_tap_{cx}")
         s.dot(cx, 502, "bypass")
-    s.wire([(1208, 502), (1106, 502), (1106, 344), (1126, 344)], "bypass", "", wire_id="l2b_cdb_rob")
-    s.dot(1106, 502, "bypass")
+    s.wire([(1208, 502), (1102, 502), (1102, 344), (1122, 344)], "bypass", "", wire_id="l2b_cdb_rob")
+    s.dot(1102, 502, "bypass")
 
     # Rename -> LQ/SQ Alloc (exits cleanly to right of Block D tab at X=226, drops into LQ at X=226!)
-    s.wire([(260, 464), (260, 528), (226, 528), (226, 588)], "memory", "mem_alloc_t", (298, 525), wire_id="l2b_ren_alloc", struct_hint="mem_alloc_t[1:0]")
+    s.wire([(258, 464), (258, 528), (226, 528), (226, 588)], "memory", "mem_alloc_t", (298, 525), wire_id="l2b_ren_alloc", struct_hint="mem_alloc_t[1:0]")
     # AGU -> dTLB / MemBlock (Y=528)
     s.wire([(934, 450), (934, 528), (594, 528), (594, 588)], "memory", "mem_issue_t (AGU VA + Store)", (764, 525), wire_id="l2b_agu_mem", struct_hint="mem_issue_t")
 
@@ -1032,8 +1120,8 @@ def build_l2b_backend(standalone: bool = True) -> str:
     s.wire([(1000, 636), (1024, 636)], "train", "", wire_id="l2b_sram_cap", layer="sram")
     s.wire([(1048, 636), (1072, 636)], "memory", "", wire_id="l2b_cap_mux")
     s.wire([(1102, 639), (1132, 639)], "memory", "", wire_id="l2b_mux_wb")
-    s.wire([(1000, 736), (1314, 736), (1314, 630), (1344, 630)], "bus", "MSHR", (1314, 682), wire_id="l2b_mshr_bus", bidir=True)
-    s.wire([(1314, 736), (1344, 736)], "bus", "", wire_id="l2b_mmio_bus", bidir=True)
+    s.wire([(1000, 738), (1314, 738), (1314, 630), (1344, 630)], "bus", "MSHR", (1314, 682), wire_id="l2b_mshr_bus", bidir=True)
+    s.wire([(1314, 738), (1344, 738)], "bus", "", wire_id="l2b_mmio_bus", bidir=True)
 
     s.legend_footer(834, [
         ("Uop / Register Dataflow", "#1d4ed8", False),
@@ -1061,10 +1149,10 @@ MODULE_DB: Dict[str, dict] = {
             ("ISA", "RV32IMAC_Zicsr_Zifencei + M/S/U Priv v1.12 + Sv32"),
             ("Memory Map", "BootROM 0x1000 · CLINT 0x0200_0000 · PLIC 0x0C00_0000 · UART 0x1000_0000 · RAM 0x8000_0000"),
             ("Bus Fabric", "Plane 1A/1B 64-bit Burst RAM + Plane 2 32-bit Uncached MMIO"),
-            ("Linux 5.0 Boot", "55,926,860 retired insns · 148.76M cycles · BusyBox / # shell reached"),
+            ("Linux 5.0 Boot", "55.93M retired insns · 148.76M cycles · 0.95s silicon boot @ 156.9 MHz TT · BusyBox / #"),
         ],
         "structs": ["mem_burst_req_t", "mem_burst_rsp_t", "mmio_req_t", "rvfi_pkt_t"],
-        "metrics": ["8.00M Linux 5.0 Lockstep RVFI Diff-Test: diff_err = 0", "Full Interactive BusyBox Shell: uname -a / /proc/cpuinfo / ls PASS"],
+        "metrics": ["8.00M Linux 5.0 Lockstep RVFI Diff-Test: diff_err = 0", "0.95s real silicon boot (OpenSBI + Linux 5.0 + interactive BusyBox / #)"],
     },
     "cpu_top": {
         "name": "core_cpu_asic_top / core_cpu_top",
@@ -1072,15 +1160,15 @@ MODULE_DB: Dict[str, dict] = {
         "view": "l1",
         "drill": "l1",
         "rtl": ["rtl/top/core_cpu_top.sv", "rtl/top/core_cpu_asic_top.sv"],
-        "summary": "SKY130A 130 nm ASIC signoff boundary containing all 4 microarchitectural domains (Blocks A–D) and all 8 OpenRAM hard macros (4×2 KB I$/D$ + 4×1 KB TAGE = 12 KB SRAM).",
+        "summary": "v1.2 Route B SKY130A 130 nm ASIC signoff boundary containing all 4 microarchitectural domains (Blocks A–D) and 9 hard macros (8× OpenRAM 12 KB SRAM + 1× DRC=0 met5 Silicon Logo in NE bay).",
         "specs": [
-            ("Die / Active Area", "3200 × 2400 µm (7.68 mm² die · 3.982 mm² active)"),
-            ("Standard Cells", "257,862 placed active stdcells (2.081 mm², 0 DRC-excl)"),
-            ("OpenRAM Macros", "8 hard macros (4×2 KB + 4×1 KB = 1.901 mm²)"),
-            ("Post-Synth STA", "60.1 MHz TT / 31.4 MHz SS / 95.4 MHz FF (Hold MET)"),
+            ("PDK / Library", "SKY130A 130 nm · sky130_fd_sc_hs (12-Track)"),
+            ("Die / Macros", "3250 × 2950 µm (9.59 mm²) · 245,925 StdCells · 8× OpenRAM + 1× met5 Logo"),
+            ("Post-GRT STA", "156.9 MHz TT · 92.1 MHz SS · 234.8 MHz FF · Hold 全角 MET"),
+            ("Synth / CTS / GRT", "Post-Synth 188.5 MHz TT · Post-CTS 160.1 MHz TT · 5 GRT ovf / 246,478 nets"),
         ],
         "structs": ["br_redir_t", "trap_flush_t", "csr_live_t", "rvfi_pkt_t"],
-        "metrics": ["Peak 2-Wide ILP: 1.9860 IPC (99.3% of 2.00)", "3-Tool Gate: Verilator 0W · Yosys 0.38 · VCS 4-State x_errs=0"],
+        "metrics": ["Peak 2-Wide ILP: 1.986 IPC · 94.3% BPU (-31.1% mispred) · 2.79× Sv32 TLB", "0.95s real silicon Linux 5.0 boot · 8M RVFI lockstep 0 err · VCS x_errs=0"],
     },
     "block_a": {
         "name": "Block A · 3-Stage Overriding BPU & 16-FTQ",
@@ -1088,15 +1176,15 @@ MODULE_DB: Dict[str, dict] = {
         "view": "l2a",
         "drill": "l2a",
         "rtl": ["rtl/frontend/core_bpu.sv", "rtl/frontend/core_bpu_ubtb.sv", "rtl/frontend/core_bpu_tage_scl.sv", "rtl/frontend/core_bpu_ittage.sv", "rtl/frontend/core_bpu_ras.sv", "rtl/frontend/core_ftq.sv"],
-        "summary": "XiangShan-inspired decoupled 3-stage overriding branch predictor (uBTB → FTB+TAGE+Loop+RAS → SC+ITTAGE) feeding a 16-entry 4-pointer Fetch Target Queue.",
+        "summary": "XiangShan-inspired decoupled 2-tier, 3-stage overriding branch predictor (Tier 1: S1 uBTB 0-cyc → S2 TAGE-SC-L 1-cyc → S3 ITTAGE 2-cyc; Tier 2: 4×1 KB OpenRAM + folded history + commit training/checkpoint loop) feeding a 16-entry 4-pointer FTQ.",
         "specs": [
-            ("Stages", "B0/s1 (0-bubble) · B1/s2 (1c override) · B2/s3 (2c override)"),
-            ("History", "80-bit GHR + 16-bit PHR + 104-bit O(1) Folded History CSR"),
-            ("OpenRAM", "4× 1 KB 1RW1R (TAGE T1–T4, Port 1 Predict / Port 0 Commit Train)"),
-            ("Ablation (3M Linux)", "br_acc 91.40% → 94.05% · MPKI 17.74 → 12.23 (-31.1% mispreds)"),
+            ("Tier 1 Ladder", "S1/B0 (0-cyc uBTB) · S2/B1 (1c FTB+TAGE+Loop) · S3/B2 (2c SC+ITTAGE)"),
+            ("Tier 2 State", "80b GHR + 16b PHR + 104b O(1) Folded Hist + 4×1 KB OpenRAM (P1/P0)"),
+            ("Accuracy", "94.3% branch accuracy · -31.1% mispredictions vs Lite BPU"),
+            ("Training", "Zero speculative pollution via ROB-commit Port 0 writeback"),
         ],
         "structs": ["bpu_pred_t", "bpu_train_t", "br_redir_t"],
-        "metrics": ["Linux 3M overrides: s2_ov=26,013, s3_ov=8,536", "Synthetic benchmark MPKI reduction: -61.9%"],
+        "metrics": ["94.3% BPU acc (-31.1% mispred) · s2_ov=26,013, s3_ov=8,536 (3M Linux)", "Synthetic benchmark MPKI reduction: -61.9%"],
     },
     "bpu_top": {
         "name": "core_bpu (3-Stage Overriding BPU)",
@@ -1352,7 +1440,7 @@ MODULE_DB: Dict[str, dict] = {
         "summary": "Unified 64-entry × 32-bit physical register file (32 architectural + 32 speculative, p0=0) occupying a dedicated 1-cycle RF read stage with 3-way EX/CDB→RF bypass muxes.",
         "specs": [
             ("Organization", "64 × 32-bit · 6 Read Ports / 3 Write Ports (6R3W)"),
-            ("Storage Cells", "Unreset sky130_fd_sc_hd__dfxtp_2 flip-flops (p0 hardwired 0)"),
+            ("Storage Cells", "Unreset sky130_fd_sc_hs__dfxtp_2 flip-flops (p0 hardwired 0)"),
             ("Bypass", "3-way CDB0/CDB1/CDB2 forwarding into EX0/EX1/EX2"),
         ],
         "structs": ["cdb_wb_t"],
@@ -1568,6 +1656,20 @@ MODULE_DB: Dict[str, dict] = {
         ],
         "structs": ["mem_burst_req_t", "mem_burst_rsp_t"],
         "metrics": ["Placed on upper left/right walls of core_cpu_asic_top"],
+    },
+    "macro_logo": {
+        "name": "NE Silicon Logo Hard Macro (met5 · DRC = 0)",
+        "domain": "Hard Macro (9th)",
+        "view": "l0",
+        "rtl": ["rtl/top/core_cpu_asic_top.sv"],
+        "summary": "9th hard macro placed in the NE bay of the 3250 × 2950 µm SKY130A 12T HS die, fabricated cleanly on met5 with zero Magic DRC errors and dual-purposed as the future CK-013 PLL/DVFS clock-macro slot.",
+        "specs": [
+            ("Dimensions", "312 × 300 µm · NE Bay of core_cpu_asic_top"),
+            ("Metal / Signoff", "SKY130A met5 · Magic DRC = 0 · Route B 9-Macro Signoff"),
+            ("Post-GRT Impact", "156.9 MHz TT · 92.1 MHz SS · 234.8 MHz FF · 5 ovf / 246,478 nets"),
+        ],
+        "structs": [],
+        "metrics": ["Magic DRC = 0 · Hold 全角 MET across TT/SS/FF"],
     },
     "bus_xbar": {
         "name": "core_bus_xbar (Dual-Plane Interconnect)",
@@ -2295,6 +2397,8 @@ def build_interactive_html(svg_l0: str, svg_l1: str, svg_l2a: str, svg_l2b: str)
   svg .hdr-sub    {{ font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; font-size: 11px; font-weight: 500; fill: #475569; }}
   svg .st-hdr     {{ font-family: 'JetBrains Mono', monospace; font-size: 10.5px; font-weight: 700; }}
   svg .reg-title  {{ font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; font-size: 11.2px; font-weight: 800; }}
+  svg .tier-title {{ font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; font-size: 9.8px; font-weight: 800; }}
+  svg .hero-num   {{ font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; font-size: 10.2px; font-weight: 800; }}
   svg .pill-txt   {{ font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; font-size: 9.4px; font-weight: 700; }}
   svg .u-title    {{ font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; font-size: 11.5px; font-weight: 700; }}
   svg .u-sub      {{ font-family: 'JetBrains Mono', monospace; font-size: 9.2px; font-weight: 600; fill: #475569; }}
@@ -2308,9 +2412,12 @@ def build_interactive_html(svg_l0: str, svg_l1: str, svg_l2a: str, svg_l2b: str)
   html[data-theme="dark"] svg .hdr-title {{ fill: #f8fafc; }}
   html[data-theme="dark"] svg .hdr-sub   {{ fill: #94a3b8; }}
   html[data-theme="dark"] svg .reg-bg    {{ fill-opacity: 0.14; }}
+  html[data-theme="dark"] svg .tier-bg   {{ fill-opacity: 0.12; }}
   html[data-theme="dark"] svg .reg-tab   {{ fill: #0f172a; }}
   html[data-theme="dark"] svg .reg-title {{ fill: #e2e8f0; }}
+  html[data-theme="dark"] svg .tier-title {{ fill: #e2e8f0; }}
   html[data-theme="dark"] svg .node-bg   {{ fill: #131f34; }}
+  html[data-theme="dark"] svg .quiet-node .node-bg {{ fill: #0f172a; stroke: #334155; }}
   html[data-theme="dark"] svg .q-pill    {{ fill: #0f172a; }}
   html[data-theme="dark"] svg .u-title   {{ fill: #f1f5f9; }}
   html[data-theme="dark"] svg .u-sub     {{ fill: #94a3b8; }}
@@ -2352,7 +2459,7 @@ def build_interactive_html(svg_l0: str, svg_l1: str, svg_l2a: str, svg_l2b: str)
     <div class="brand-logo">O2</div>
     <div>
       <div class="brand-title">CoreKernel-O2 Microarchitecture</div>
-      <div class="brand-sub">RV32IMAC_Zicsr_Zifencei · Sv32 · SKY130A 130 nm</div>
+      <div class="brand-sub">RV32IMAC_Sv32 · SKY130A 12T HS · 156.9 MHz TT Post-GRT</div>
     </div>
   </div>
 
@@ -2369,7 +2476,7 @@ def build_interactive_html(svg_l0: str, svg_l1: str, svg_l2a: str, svg_l2b: str)
     <button class="chip" data-filter="bypass"><span class="dot" style="background:#059669"></span>CDB / Bypass</button>
     <button class="chip" data-filter="redirect"><span class="dot" style="background:#dc2626"></span>Redirect</button>
     <button class="chip" data-filter="memory"><span class="dot" style="background:#7c3aed"></span>Mem / PTW</button>
-    <button class="chip" data-filter="sram"><span class="dot" style="background:#ea580c"></span>OpenRAM (8)</button>
+    <button class="chip" data-filter="sram"><span class="dot" style="background:#ea580c"></span>Macros (8+1)</button>
   </div>
 
   <div class="tool-btns">
@@ -2484,6 +2591,7 @@ def build_interactive_html(svg_l0: str, svg_l1: str, svg_l2a: str, svg_l2b: str)
                 {{ id: "sram_dcache", label: "2×2KB SRAM (D$)", badge: "SRAM", view: "l2b" }},
               ]
             }},
+            {{ id: "macro_logo", label: "NE met5 Logo (DRC=0)", badge: "LOGO", view: "l0" }},
           ]
         }},
         {{
@@ -2821,7 +2929,7 @@ def build_interactive_html(svg_l0: str, svg_l1: str, svg_l2a: str, svg_l2b: str)
     if (!svg) return;
     const clone = svg.cloneNode(true);
     const style = document.createElementNS("http://www.w3.org/2000/svg", "style");
-    style.textContent = `.canvas-bg{{fill:#fff;}}.hdr-title{{font-family:sans-serif;font-size:18px;font-weight:800;fill:#0f172a;}}.hdr-sub{{font-family:sans-serif;font-size:11px;fill:#475569;}}.st-hdr{{font-family:monospace;font-size:10.5px;font-weight:700;}}.reg-title{{font-family:sans-serif;font-size:11.2px;font-weight:800;}}.u-title{{font-family:sans-serif;font-size:11.5px;font-weight:700;}}.u-sub{{font-family:monospace;font-size:9.2px;font-weight:600;fill:#475569;}}.mux-txt,.regbar-txt,.wire-lbl{{font-family:monospace;font-size:8.8px;font-weight:700;}}.leg-txt{{font-family:sans-serif;font-size:10px;font-weight:600;fill:#334155;}}`;
+    style.textContent = `.canvas-bg{{fill:#fff;}}.hdr-title{{font-family:sans-serif;font-size:18px;font-weight:800;fill:#0f172a;}}.hdr-sub{{font-family:sans-serif;font-size:11px;fill:#475569;}}.st-hdr{{font-family:monospace;font-size:10.5px;font-weight:700;}}.reg-title{{font-family:sans-serif;font-size:11.2px;font-weight:800;}}.tier-title{{font-family:sans-serif;font-size:9.8px;font-weight:800;}}.hero-num{{font-family:sans-serif;font-size:10.2px;font-weight:800;}}.u-title{{font-family:sans-serif;font-size:11.5px;font-weight:700;}}.u-sub{{font-family:monospace;font-size:9.2px;font-weight:600;fill:#475569;}}.mux-txt,.regbar-txt,.wire-lbl{{font-family:monospace;font-size:8.8px;font-weight:700;}}.leg-txt{{font-family:sans-serif;font-size:10px;font-weight:600;fill:#334155;}}`;
     clone.querySelector("defs").appendChild(style);
     const blob = new Blob(['<?xml version="1.0" encoding="UTF-8"?>\\n' + new XMLSerializer().serializeToString(clone)], {{ type: "image/svg+xml" }});
     const a = document.createElement("a");

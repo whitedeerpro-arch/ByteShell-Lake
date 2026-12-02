@@ -31,6 +31,8 @@ pnr/work_*/
 pnr/cache/
 lib/sky130_ck_hs/work/
 lib/sky130_ck_hs/gds/
+lib/sky130_ck_agy_logo/work/
+lib/sky130_ck_agy_logo/gds/
 *.ext
 pnr/results/*.gds
 pnr/results/*.def
@@ -38,3 +40,7 @@ pnr/results/*.odb
 pnr/results/*.spef
 pnr/results/*.mag
 pnr/results/*.spice
+
+# Rendered videos & large media assets
+*.mp4
+results/videos/

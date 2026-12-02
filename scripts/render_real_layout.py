@@ -42,6 +42,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.collections import PatchCollection
 from matplotlib.patches import Rectangle
 import numpy as np
 
@@ -215,7 +216,7 @@ def parse_lef_files(lef_paths: Iterable[Path], collect_pins_for_sram: bool = Tru
 
 def classify_cell(master: str) -> str:
     low = master.lower()
-    if "sram" in low:
+    if "sram" in low or "agy_logo" in low:
         return "sram"
     if any(k in low for k in ("__fill_", "__decap_", "__tapvpwrvgnd_", "__diode_", "__lpflow_")):
         return "filler"
@@ -242,7 +243,7 @@ def classify_subsystem(inst: str, master: str) -> str:
     `u_rob` inside `u_backend` map to `midend`).
     """
     m_low = master.lower()
-    if "sram" in m_low:
+    if "sram" in m_low or "agy_logo" in m_low:
         return "sram"
     if any(k in m_low for k in ("__fill_", "__decap_", "__tapvpwrvgnd_", "__diode_", "__lpflow_")):
         return "filler"
@@ -729,6 +730,21 @@ def draw_openram_macros_on_ax(
     for inst, master, x0, y0, x1, y1, orient in macros:
         w = x1 - x0
         h = y1 - y0
+        if "agy_logo" in master.lower():
+            # Draw real SKY130A met5 gold + met4 cyan Antigravity silicon logo macro!
+            ax.add_patch(
+                Rectangle((x0, y0), w, h, facecolor="#0B1120", edgecolor="#FBBF24", linewidth=2.0, zorder=22)
+            )
+            geom_json = REPO_ROOT / "lib" / "sky130_ck_agy_logo" / "logo_geom.json"
+            if geom_json.is_file():
+                g = json.loads(geom_json.read_text())
+                p4 = [Rectangle((x0 + rx0, y0 + ry0), rx1 - rx0, ry1 - ry0) for rx0, ry0, rx1, ry1 in g.get("met4_rects", [])]
+                p5 = [Rectangle((x0 + rx0, y0 + ry0), rx1 - rx0, ry1 - ry0) for rx0, ry0, rx1, ry1 in g.get("met5_rects", [])]
+                if p4:
+                    ax.add_collection(PatchCollection(p4, facecolor="#38BDF8", edgecolor="none", alpha=0.88, zorder=23))
+                if p5:
+                    ax.add_collection(PatchCollection(p5, facecolor="#FBBF24", edgecolor="none", alpha=0.96, zorder=24))
+            continue
         title, subtitle, accent = resolve_macro_label(inst, master, label_map)
 
         ax.add_patch(
@@ -1620,6 +1636,9 @@ def main() -> int:
     ck_lef = REPO_ROOT / "lib" / "sky130_ck_hs" / "lef" / "sky130_ck_hs.lef"
     if ck_lef.is_file():
         lef_files.append(ck_lef)
+    logo_lef = REPO_ROOT / "lib" / "sky130_ck_agy_logo" / "lef" / "sky130_ck_agy_logo.lef"
+    if logo_lef.is_file():
+        lef_files.append(logo_lef)
     lef_macros = parse_lef_files(lef_files)
     print(f"[LEF] Parsed {len(lef_macros)} macro definitions.")
 

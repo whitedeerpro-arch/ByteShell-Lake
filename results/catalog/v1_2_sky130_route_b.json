@@ -16,7 +16,9 @@
     "linux_1m_difftest_mpki": 10.83,
     "linux_1m_diff_err": 0,
     "verilator_x_unique_baremetal": "PASS (0 diff_err)",
-    "vcs_4state_wave_ab": "PASS (x_errs=0 on ef106b7)"
+    "vcs_4state_wave_ab": "PASS (x_errs=0 on ef106b7)",
+    "vcs_license_daemon_blocked": true,
+    "vcs_status_note": "Wave A+B PASS (x_errs=0 on ef106b7); workstation VCS license daemon remains blocked (unchanged)"
   },
   "post_synth_3corner": {
     "hd_compact_9t": {
@@ -138,6 +140,102 @@
       "ff_wns_ns": 0.5991,
       "ff_hold_wns_ns": 0.0549,
       "ff_hold_clock_skew_ns": 0.43
+    },
+    "logo_macro": {
+      "macro_name": "sky130_ck_agy_logo",
+      "instance_name": "u_agy_logo",
+      "width_um": 312.0,
+      "height_um": 299.7,
+      "area_mm2": 0.0935,
+      "origin_um": [2640.24, 2264.4],
+      "orient": "R0",
+      "placement_status": "FIRM",
+      "layers": ["met5", "met4"],
+      "met5_rects": 403,
+      "met4_rects": 100,
+      "obs_layers": ["li1", "met1", "met2", "met3", "met4", "met5"],
+      "magic_drc_style": "drc(full)",
+      "magic_drc_errors": 0,
+      "lef_path": "lib/sky130_ck_agy_logo/lef/sky130_ck_agy_logo.lef",
+      "lib_path": "lib/sky130_ck_agy_logo/lib/sky130_ck_agy_logo.lib",
+      "mag_path": "lib/sky130_ck_agy_logo/mag/sky130_ck_agy_logo.mag",
+      "geom_json_path": "lib/sky130_ck_agy_logo/logo_geom.json"
+    },
+    "stage3_5_purge_and_logo_place": {
+      "filter": "SIGNAL OUTPUT pins with strictly 0 fanout loads (0 BTerms, 1 ITerm), non-BLOCK, non-fixed",
+      "passes": 6,
+      "pass_removed_cells": [3427, 3420, 46, 44, 32, 10],
+      "dangling_cells_removed": 6979,
+      "empty_nets_removed": 6979,
+      "overlapping_tap_decap_removed": 1104,
+      "total_displacement_um": 7447.0,
+      "avg_disp_um": 0.0,
+      "max_disp_um": 109.0,
+      "original_hpwl_um": 15878846.9,
+      "legalized_hpwl_um": 15883207.7,
+      "delta_hpwl_pct": 0.0,
+      "check_placement_errors": 0
+    },
+    "post_grt_logo_9macro_3corner": {
+      "macros_total": 9,
+      "sram_macros": 8,
+      "logo_macros": 1,
+      "total_components": 327769,
+      "stdcell_instances": 245925,
+      "tap_decap_fill_instances": 81835,
+      "blockages": 49002,
+      "routed_nets": 246478,
+      "routed_clock_nets": 5739,
+      "total_vias": 1626635,
+      "final_usage_3d": 7667236,
+      "total_wirelength_um": 26149312,
+      "wirelength_delta_vs_pre_logo_um": -562414,
+      "metal_usage_pct": {
+        "met1": 53.83,
+        "met2": 50.93,
+        "met3": 25.39,
+        "met4": 19.82,
+        "met5": 10.45,
+        "total": 40.93
+      },
+      "overflow_by_layer": {
+        "li1": 0,
+        "met1": 1,
+        "met2": 0,
+        "met3": 0,
+        "met4": 4,
+        "met5": 0
+      },
+      "max_h_overflow": 1,
+      "max_v_overflow": 1,
+      "total_overflow": 5,
+      "overflow_reduction_vs_pre_logo_pct": 99.81,
+      "peak_ram_gb": 2.2,
+      "wall_s": 167.69,
+      "tt_fmax_mhz": 156.94,
+      "tt_wns_ns": -1.3718,
+      "tt_tns_ns": -1286.43,
+      "tt_hold_wns_ns": 0.1082,
+      "ss_fmax_mhz": 92.06,
+      "ss_wns_ns": -5.8619,
+      "ss_hold_wns_ns": 0.1986,
+      "ff_fmax_mhz": 234.8,
+      "ff_wns_ns": 0.7411,
+      "ff_hold_wns_ns": 0.0581
+    },
+    "silicon_linux5_boot_projection": {
+      "linux5_busybox_cycles": 148762121,
+      "linux5_busybox_retired_insns": 55926860,
+      "source_catalog": "results/catalog/linux5_full_boot.json",
+      "post_grt_logo_tt_156_94mhz_s": 0.948,
+      "post_grt_logo_ss_92_06mhz_s": 1.616,
+      "post_grt_logo_ff_234_80mhz_s": 0.634
     }
+  },
+  "plots": {
+    "post_grt_pre_logo_layout": "results/plots/sky130_v12_hs_plan_c_post_grt.png",
+    "post_grt_logo_layout": "results/plots/sky130_v12_hs_plan_c_logo_layout.png",
+    "logo_closeup": "results/plots/sky130_ck_agy_logo_closeup.png",
+    "video_ooo_3d_preview_grid": "results/plots/video_ooo_3d_preview_grid.png"
   }
 }

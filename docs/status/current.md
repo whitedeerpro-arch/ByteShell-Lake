@@ -115,13 +115,13 @@
 
 ---
 
-## 6. v1.2 SKY130A Route B（`sky130_fd_sc_hs` 12T + Plan C 信号流 + CTS/GRT）实测台账（`sky130-o2` 分支）
+## 6. v1.2 SKY130A Route B（`sky130_fd_sc_hs` 12T + Plan C 9 宏 + 死口清理 + Post-GRT）实测台账（`sky130-o2` 分支）
 
 > 唯一机器可读真源：[v1_2_sky130_route_b.json](../../results/catalog/v1_2_sky130_route_b.json)；v1.1 基线已冻结于 `main` 标签 `v1.1-sky130-freeze`（`82baa1e`）。以下全部 3-Corner STA 均施加 `0.15 ns` Setup / `0.05 ns` Hold 时钟不确定度与保守 OpenRAM 降额（`1.85×` SS / `1.00×` TT / `0.65×` FF），严格区分 Post-Synth、Post-Repair、Post-CTS 与 Post-GRT。
 
 - **功能与零 IPC 损失验证（`11ade3f` 最终 RTL）**：
   - Verilator 4.028 `-Wall` **0 告警**；裸机锁步（`iss_smoke` `563` cyc、`priv_sv32_test` `2,273` cyc、`ooo_stress` `23,466` cyc / `IPC 0.8193`）与 **Verilator `--x-initial unique`** 全通过（`diff_err=0`）；
-  - **Linux 5.0 1M 锁步 RVFI Diff-Test**：**`1,789,547` cyc（`IPC 0.5588`，`br_acc 94.27%`，`MPKI 10.83`，`diff_err=0`）**，比 v1.1 冻结基线（`1,790,948` cyc）还快 `1,401` 拍（零 IPC 代价）；Wave A+B 已通过 Synopsys VCS 2018.09 4-State `x_errs=0`。
+  - **Linux 5.0 1M 锁步 RVFI Diff-Test**：**`1,789,547` cyc（`IPC 0.5588`，`br_acc 94.27%`，`MPKI 10.83`，`diff_err=0`）**，比 v1.1 冻结基线（`1,790,948` cyc）还快 `1,401` 拍（零 IPC 代价）；Wave A+B 已通过 Synopsys VCS 2018.09 4-State `x_errs=0`（`ef106b7`），本机 VCS 许可证守护进程仍受阻（状态未变）。
 
 | 阶段 / 构型 | StdCell 数量 / 面积 | 物理布局与绕线状态 | TT (`25°C, 1.80V`) | SS (`100°C, 1.60V`, SRAM `1.85×`) | FF (`-40°C, 1.95V`, SRAM `0.65×`) | 3-Corner Hold |
 |---|---:|---|---:|---:|---:|---|
@@ -131,6 +131,13 @@
 | **v1.2 Route B Plan C (Post-Place, `met2` RC)** | `242,906` | `3250×2950 µm` (`9.59 mm²`), 8 宏, `PDN-0042/0040=0` | `103.7 MHz` (`-4.647 ns`) | `55.2 MHz` | — | FF Hold `+0.107 ns` MET |
 | **v1.2 Route B Plan C (Post-`repair_design`)** | `245,516` / `4.3513 mm²` (行利用率 `60.1%`) | +`2,530` buf, `119k` resize, 仅 `1` 条 `>4mm` 长线, 位移 `2.9 µm` | `148.0 MHz` (`-1.758 ns`) | `87.6 MHz` | — | FF Hold `+0.106 ns` MET |
 | **v1.2 Route B Plan C (Post-CTS, `met4` 平衡树)** | `+5,738` CTS / `+1,550` hold | 树深 `11–18`, `check_placement=0`, 位移 `0.1 µm` | **`160.07 MHz`** (`-1.247 ns`) | **`93.43 MHz`** | **`240.32 MHz`** (`TNS=0`) | **全角 `TNS=0` MET** (`+0.079 / +0.137 / +0.052 ns`) |
-| **v1.2 Route B Plan C (Post-GRT, 真实 3D 绕线 RC)** | `250,030` 线网 (`5,739` 时钟网) | `1.66M` 通孔, 线长 `26.71 m`, 总金属利用率 **`41.24%`** (`met1 54.1% / met2 51.6%`), 峰值内存 `2.22 GB` | **`153.67 MHz`** (`-1.507 ns`, 仅 4 终点受 `u_dcache/_39241_` 绕线拖慢, Rank #5 起 `158.5~160.8 MHz`) | **`90.44 MHz`** (带 CTS+GRT 仍比 v1.1 综合快 **`+55.9%`**) | **`227.23 MHz`** (`TNS=0`, Skew `0.43 ns`) | **全角 `TNS=0` MET** (`+0.093 / +0.176 / +0.055 ns`) |
+| **v1.2 Route B Plan C (Post-GRT 8 宏, 清理前)** | `250,030` 线网 (`5,739` 时钟网) | `1.66M` 通孔, 线长 `26.71 m`, 总金属利用率 `41.24%` (`met1 54.11% / met2 51.58%`), 总溢出 `2,654`, 峰值内存 `2.22 GB` / `697.2 s` | `153.67 MHz` (`-1.507 ns`, TNS `-1,324.9 ns`) | `90.44 MHz` | `227.23 MHz` (`TNS=0`, Skew `0.43 ns`) | 全角 `TNS=0` MET (`+0.093 / +0.176 / +0.055 ns`) |
+| **v1.2 Stage 3.5 (死口清理 + Logo 硬宏合法化)** | `245,925` stdcells（清 `-6,979` 零负载死单元 + `-1,104` 重叠 Tap/Decap） | 6 轮严格 `SIGNAL OUTPUT` 零负载清理（`-6,979` 空线网），NE 空位落位 `u_agy_logo`（`312.0×299.7 µm`, **Magic `drc(full)=0`**），`check_placement=0`（平均位移 `0.0 µm`, ΔHPWL `0%`） | — | — | — | 见下阶段 9 宏 Post-GRT |
+| **v1.2 Route B Plan C (Post-GRT 9 宏 + Logo, 真实 3D 绕线 RC)** | **`245,925`** stdcells / `246,478` 线网 (`5,739` 时钟网) | **`9` 宏**（`8× OpenRAM + 1× sky130_ck_agy_logo`），`1.63M` 通孔，线长 **`26.15 m`**（`-562 mm`），总金属利用率 **`40.93%`**（`met1 53.83% / met2 50.93% / met3 25.39% / met4 19.82% / met5 10.45%`），总溢出骤降 **`99.8%`（`2,654 -> 5`**, `met1 1 / met4 4`），峰值内存 `2.20 GB` / `167.7 s`（`4.16×` 提速） | **`156.94 MHz`** (`-1.372 ns`, TNS `-1,286.4 ns`, `+3.27 MHz`) | **`92.06 MHz`** (`-5.862 ns`, 较 v1.1 综合快 **`+58.7%`**) | **`234.80 MHz`** (`+0.741 ns` MET, `TNS=0`) | **全角 `TNS=0` MET** (`+0.108 / +0.199 / +0.058 ns`) |
 
-- **Post-CTS & GRT 子系统分色硅片版图**：[sky130_v12_hs_plan_c_post_grt.png](../../results/plots/sky130_v12_hs_plan_c_post_grt.png)（NW 2×2 TAGE + BPU/FTQ → SW L1 I$ + IFU → Center Midend → NE Backend → SE L1 D$ + MemBlock，呈现完整左到右信号流）。
+- **真实硅片 Linux 5.0 启动时长推算**：基于 [linux5_full_boot.json](../../results/catalog/linux5_full_boot.json) 实测 `148,762,121` 周期（`55,926,860` 条指令启动至 BusyBox `/ #`），在 9 宏 Post-GRT 实测主频下：**TT `156.94 MHz` 仅需 `0.948 s`（亚秒级完成 Linux 5.0 全程启动）**，SS `92.06 MHz` 为 `1.616 s`，FF `234.80 MHz` 为 `0.634 s`。
+- **硅片徽标硬宏（`sky130_ck_agy_logo`）**：`312.0 × 299.7 µm`（`0.0935 mm²`，`403` 个 `met5` + `100` 个 `met4` 矩形，LEF `CLASS BLOCK` 含 `li1–met5` OBS，生成与自检脚本 [build_logo_macro.py](../../lib/sky130_ck_agy_logo/build_logo_macro.py)），通过 **Magic `drc(full)=0`** 全规则签核，精确落位 NE 空位 `(2640.24, 2264.40) µm`（`FIRM`, `R0`）。
+- **Post-CTS & 9 宏 Post-GRT 版图与 3D 预览出图**：
+  - 9 宏含徽标子系统分色硅片版图：[sky130_v12_hs_plan_c_logo_layout.png](../../results/plots/sky130_v12_hs_plan_c_logo_layout.png)（清理前 8 宏对照：[sky130_v12_hs_plan_c_post_grt.png](../../results/plots/sky130_v12_hs_plan_c_post_grt.png)）
+  - `sky130_ck_agy_logo` `met5/met4` 掩膜微距特写：[sky130_ck_agy_logo_closeup.png](../../results/plots/sky130_ck_agy_logo_closeup.png)
+  - 3D 乱序执行可视化预览网格：[video_ooo_3d_preview_grid.png](../../results/plots/video_ooo_3d_preview_grid.png)
