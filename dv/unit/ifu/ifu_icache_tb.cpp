@@ -487,8 +487,9 @@ struct Harness {
       cur_consec_ic_rsp = 0;
     }
 
-    // Capture F2 self-redirect event
-    if (dut->ifu_redir_valid_o) {
+    // Capture F2 self-redirect event (suppressed on external flush, matching core_ftq priority!)
+    bool ext_fl = br_mispred || trap_flush;
+    if (!ext_fl && dut->ifu_redir_valid_o) {
       redir_evts.push_back(RedirEvt{
           cycle, dut->ifu_redir_pc_o,
           static_cast<uint8_t>(dut->ifu_redir_ftq_idx_o),
@@ -498,7 +499,6 @@ struct Harness {
     }
 
     // Capture IBuffer dequeues (skip on external flush since ibuf flushes)
-    bool ext_fl = br_mispred || trap_flush;
     if (!ext_fl) {
       bool v0 = (dut->ibuf_deq_valid_o & 1u) != 0;
       bool v1 = (dut->ibuf_deq_valid_o & 2u) != 0;

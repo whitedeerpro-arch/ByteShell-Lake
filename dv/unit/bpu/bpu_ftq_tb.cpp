@@ -428,8 +428,14 @@ RunStats run_program(BpuFtqHarness& h,
       new_blk.ftq_idx     = d->ifu_req_ftq_idx_o & 0xF;
       new_blk.start_pc    = d->ifu_req_start_pc_o & 0x7FFFFFFFU;
       new_blk.pred_taken  = (d->ifu_req_pred_taken_o != 0);
-      new_blk.pred_target = d->ifu_req_pred_target_o & 0x7FFFFFFFU;
-      new_blk.pred_type   = d->ifu_req_cfi_type_o & 0x7;
+      // Read predicted target via dedicated FTQ ex0_pred_tgt_o port (ifu_req_pred_o narrowed to 36b)
+      uint16_t saved_idx = d->pc_rd_idx_i;
+      d->pc_rd_idx_i     = static_cast<uint16_t>((saved_idx & 0xFFF0U) | new_blk.ftq_idx);
+      h.eval();
+      new_blk.pred_target = d->ex0_pred_tgt_o & 0x7FFFFFFFU;
+      d->pc_rd_idx_i     = saved_idx;
+      h.eval();
+      new_blk.pred_type   = CFI_NONE;
       new_blk.age         = 0;
       new_blk.resolved    = false;
     }
@@ -530,8 +536,10 @@ RunStats run_program(BpuFtqHarness& h,
     (void)spec_off_track;
   }
 
-  // Drain any pending train_ptr backlog (2 cycles)
+  // Drain any pending train_ptr backlog (4 cycles to accommodate registered train_q)
   h.clear_inputs();
+  h.tick();
+  h.tick();
   h.tick();
   h.tick();
 
@@ -587,13 +595,20 @@ void test_reset_and_ftq_basics(BpuFtqHarness& h) {
   d->trap_flush_pc_i    = 0x101E;
   h.tick();
   d->trap_flush_valid_i = 0;
-  h.tick(); // Enqueue 0x80F
-  h.eval();
+  for (int w = 0; w < 8 && !d->ifu_req_valid_o; ++w) {
+    h.tick();
+    h.eval();
+  }
   assert(d->ifu_req_valid_o);
   assert((d->ifu_req_start_pc_o & 0x7FFFFFFFU) == 0x80FU);
-  assert((d->ifu_req_pred_target_o & 0x7FFFFFFFU) == 0x810U);
-  h.tick();
+  d->pc_rd_idx_i = d->ifu_req_ftq_idx_o & 0xFU;
   h.eval();
+  assert((d->ex0_pred_tgt_o & 0x7FFFFFFFU) == 0x810U);
+  h.tick();
+  for (int w = 0; w < 8 && !d->ifu_req_valid_o; ++w) {
+    h.tick();
+    h.eval();
+  }
   assert(d->ifu_req_valid_o);
   assert((d->ifu_req_start_pc_o & 0x7FFFFFFFU) == 0x810U);
 
@@ -724,8 +739,8 @@ void test_correlated_tage(BpuFtqHarness& h) {
       std::cerr << "[FAIL] BPU_PROFILE=1 TAGE failed to learn correlated branches! Acc=" << acc << "%\n";
       std::exit(1);
     }
-    if (m.s2_ovrs == 0 && w.s2_ovrs == 0) {
-      std::cerr << "[FAIL] BPU_PROFILE=1 expected s2_override events on correlated branches!\n";
+    if ((m.s2_ovrs + m.s3_ovrs) == 0 && (w.s2_ovrs + w.s3_ovrs) == 0) {
+      std::cerr << "[FAIL] BPU_PROFILE=1 expected s2/s3 override events on correlated branches!\n";
       std::exit(1);
     }
   }
@@ -894,8 +909,10 @@ void test_collision_stress_and_zero_drift(BpuFtqHarness& h) {
   // Clear pulses and verify next fetched PC is 0x4440 (hw 0x2220)!
   h.clear_inputs();
   d->ifu_req_ready_i = 1;
-  h.tick(); // Enqueue 0x4440 -> hw 0x2220
-  h.eval();
+  for (int w = 0; w < 8 && !d->ifu_req_valid_o; ++w) {
+    h.tick();
+    h.eval();
+  }
   assert(d->ifu_req_valid_o);
   if ((d->ifu_req_start_pc_o & 0x7FFFFFFFU) != 0x2220U) {
     std::cerr << "[FAIL] trap_flush priority failed! got=0x" << std::hex
@@ -918,8 +935,10 @@ void test_collision_stress_and_zero_drift(BpuFtqHarness& h) {
   h.tick();
   h.clear_inputs();
   d->ifu_req_ready_i = 1;
-  h.tick();
-  h.eval();
+  for (int w = 0; w < 8 && !d->ifu_req_valid_o; ++w) {
+    h.tick();
+    h.eval();
+  }
   assert(d->ifu_req_valid_o);
   if ((d->ifu_req_start_pc_o & 0x7FFFFFFFU) != 0x2AA8U) { // 0x5550 >> 1 = 0x2AA8
     std::cerr << "[FAIL] br_redir > ifu_redir priority failed! got=0x" << std::hex

@@ -37,12 +37,14 @@ module core_ibuf #(
   localparam logic [PTR_W:0]   ONE_PTR = {{PTR_W{1'b0}}, 1'b1};
   localparam logic [PTR_W:0]   TWO_PTR = {{(PTR_W-1){1'b0}}, 2'b10};
   localparam logic [PTR_W-1:0] ONE_IDX = {{(PTR_W-1){1'b0}}, 1'b1};
+  localparam logic [PTR_W-1:0] TWO_IDX = {{(PTR_W-2){1'b0}}, 2'b10};
 
   // Payload storage (deliberately no async reset -> dfxtp_2)
   if_ibuf_pkt_t mem [0:DEPTH-1];
 
   logic [PTR_W:0]   wr_ptr_q;
   logic [PTR_W:0]   rd_ptr_q;
+  logic [PTR_W-1:0] rd_idx1_q;
 
   logic [PTR_W:0]   count;
   logic [PTR_W:0]   free_slots;
@@ -50,6 +52,10 @@ module core_ibuf #(
   logic [PTR_W-1:0] wr_idx1;
   logic [PTR_W-1:0] rd_idx0;
   logic [PTR_W-1:0] rd_idx1;
+  logic [PTR_W:0]   rd_ptr_p1;
+  logic [PTR_W:0]   rd_ptr_p2;
+  logic [PTR_W-1:0] rd_idx1_p1;
+  logic [PTR_W-1:0] rd_idx1_p2;
 
   logic             can_enq1;
   logic             can_enq2;
@@ -58,7 +64,8 @@ module core_ibuf #(
   if_ibuf_pkt_t     enq_wdata0;
   if_ibuf_pkt_t     enq_wdata1;
   logic [1:0]       enq_cnt;
-  logic [1:0]       deq_cnt;
+  logic             deq_fire0;
+  logic             deq_fire1;
 
   if_ibuf_pkt_t     rd_pkt0_raw;
   if_ibuf_pkt_t     rd_pkt1_raw;
@@ -70,7 +77,11 @@ module core_ibuf #(
   assign wr_idx0    = wr_ptr_q[PTR_W-1:0];
   assign wr_idx1    = wr_ptr_q[PTR_W-1:0] + ONE_IDX;
   assign rd_idx0    = rd_ptr_q[PTR_W-1:0];
-  assign rd_idx1    = rd_ptr_q[PTR_W-1:0] + ONE_IDX;
+  assign rd_idx1    = rd_idx1_q;
+  assign rd_ptr_p1  = rd_ptr_q + ONE_PTR;
+  assign rd_ptr_p2  = rd_ptr_q + TWO_PTR;
+  assign rd_idx1_p1 = rd_idx1_q + ONE_IDX;
+  assign rd_idx1_p2 = rd_idx1_q + TWO_IDX;
 
   assign can_enq1           = (free_slots >= ONE_PTR);
   assign can_enq2           = (free_slots >= TWO_PTR);
@@ -127,28 +138,23 @@ module core_ibuf #(
   end
 
   // Dequeue arbitration (in-order: lane 1 can pop only if lane 0 also pops)
-  always_comb begin
-    deq_cnt = 2'd0;
-    if (deq_valid_o[0] && deq_ready_i[0]) begin
-      if (deq_valid_o[1] && deq_ready_i[1]) begin
-        deq_cnt = 2'd2;
-      end else begin
-        deq_cnt = 2'd1;
-      end
-    end
-  end
+  assign deq_fire0 = deq_valid_o[0] && deq_ready_i[0];
+  assign deq_fire1 = deq_fire0 && deq_valid_o[1] && deq_ready_i[1];
 
-  // Pointer registers (async reset + synchronous flush)
+  // Pointer registers (async reset + synchronous flush; precomputed p1/p2 muxes!)
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      wr_ptr_q <= {(PTR_W+1){1'b0}};
-      rd_ptr_q <= {(PTR_W+1){1'b0}};
+      wr_ptr_q  <= {(PTR_W+1){1'b0}};
+      rd_ptr_q  <= {(PTR_W+1){1'b0}};
+      rd_idx1_q <= ONE_IDX;
     end else if (flush_i) begin
-      wr_ptr_q <= {(PTR_W+1){1'b0}};
-      rd_ptr_q <= {(PTR_W+1){1'b0}};
+      wr_ptr_q  <= {(PTR_W+1){1'b0}};
+      rd_ptr_q  <= {(PTR_W+1){1'b0}};
+      rd_idx1_q <= ONE_IDX;
     end else begin
-      wr_ptr_q <= wr_ptr_q + {{(PTR_W-1){1'b0}}, enq_cnt};
-      rd_ptr_q <= rd_ptr_q + {{(PTR_W-1){1'b0}}, deq_cnt};
+      wr_ptr_q  <= wr_ptr_q + {{(PTR_W-1){1'b0}}, enq_cnt};
+      rd_ptr_q  <= deq_fire1 ? rd_ptr_p2 : (deq_fire0 ? rd_ptr_p1 : rd_ptr_q);
+      rd_idx1_q <= deq_fire1 ? rd_idx1_p2 : (deq_fire0 ? rd_idx1_p1 : rd_idx1_q);
     end
   end
 

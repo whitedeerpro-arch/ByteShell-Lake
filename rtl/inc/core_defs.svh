@@ -132,6 +132,15 @@ typedef struct packed {
   logic [CORE_BPU_META_W-1:0]  meta;         // TAGE provider/alt/SC/Loop/ITTAGE train info
 } bpu_pred_t;
 
+// Narrowed FTQ -> IFU fetch block request (36 bits; strips 133 bits unused by IFU)
+typedef struct packed {
+  logic [30:0]                 start_pc;     // Halfword-aligned PC[31:1]
+  logic                        cfi_valid;
+  logic [1:0]                  cfi_offset;   // Halfword offset (0..3) in 64-bit fetch window
+  logic                        cfi_is_rvc;
+  logic                        pred_taken;
+} ftq_ifu_req_t;
+
 // Commit-time training packet sent from FTQ -> BPU
 typedef struct packed {
   logic                        valid;
@@ -358,7 +367,7 @@ typedef struct packed {
   logic                        sfence_valid;
   logic [1:0]                  sfence_scope; // sfence_scope_e
   logic [CORE_ASID_W-1:0]      sfence_asid;
-  logic [31:0]                 sfence_vaddr;
+  logic [19:0]                 sfence_vaddr; // VPN[31:12] only (low 12b unused by Sv32 SFENCE.VMA)
   logic                        fencei_valid;
 } trap_flush_t;
 

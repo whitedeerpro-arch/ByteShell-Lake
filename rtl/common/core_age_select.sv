@@ -15,11 +15,12 @@ module core_age_select #(
   input  logic             rst_ni,
   input  logic             flush_i,
 
-  // Up to 2 allocations in the same cycle (alloc0 is strictly older than alloc1)
+  // Up to 2 allocations in the same cycle (alloc0 is strictly older than alloc1).
+  // Pre-decoded one-hot slot masks keep slot-selection off the late alloc*_valid_i path.
   input  logic             alloc0_valid_i,
-  input  logic [IDX_W-1:0] alloc0_idx_i,
+  input  logic [N-1:0]     alloc0_oh_i,
   input  logic             alloc1_valid_i,
-  input  logic [IDX_W-1:0] alloc1_idx_i,
+  input  logic [N-1:0]     alloc1_oh_i,
 
   // Ready-and-valid request vector + optional strict-barrier mask (older barrier blocks younger)
   input  logic [N-1:0]     req_mask_i,
@@ -54,10 +55,10 @@ module core_age_select #(
         for (int j = i + 1; j < N; j = j + 1) begin
           logic i_a0, i_a1, j_a0, j_a1;
           logic i_new, j_new;
-          i_a0  = alloc0_valid_i && (alloc0_idx_i == i[IDX_W-1:0]);
-          i_a1  = alloc1_valid_i && (alloc1_idx_i == i[IDX_W-1:0]);
-          j_a0  = alloc0_valid_i && (alloc0_idx_i == j[IDX_W-1:0]);
-          j_a1  = alloc1_valid_i && (alloc1_idx_i == j[IDX_W-1:0]);
+          i_a0  = alloc0_valid_i && alloc0_oh_i[i];
+          i_a1  = alloc1_valid_i && alloc1_oh_i[i];
+          j_a0  = alloc0_valid_i && alloc0_oh_i[j];
+          j_a1  = alloc1_valid_i && alloc1_oh_i[j];
           i_new = i_a0 || i_a1;
           j_new = j_a0 || j_a1;
 
@@ -116,9 +117,10 @@ module core_age_select #(
       grant_oh_o[i] = eff_req[i] && !beaten;
     end
 
+    // One-hot -> binary flat OR encoder (zero serial priority chain)
     for (int i = 0; i < N; i = i + 1) begin
       if (grant_oh_o[i]) begin
-        grant_idx_o = i[IDX_W-1:0];
+        grant_idx_o = grant_idx_o | i[IDX_W-1:0];
       end
     end
   end

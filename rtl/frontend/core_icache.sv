@@ -82,11 +82,16 @@ module core_icache (
   logic                   f1_uncached_q;
 
   // F2 pipeline registers (captured at F1 -> F2 posedge)
+  // Replicate f2_hit_way_q (4x) & f2_use_buf_q (2x) to cut 64-bit way-mux fanout!
   logic                   f2_valid_q;
-  logic                   f2_hit_way_q;
+  (* keep *) logic        f2_hit_way_q0;
+  (* keep *) logic        f2_hit_way_q1;
+  (* keep *) logic        f2_hit_way_q2;
+  (* keep *) logic        f2_hit_way_q3;
   logic                   f2_word1_valid_q;
   logic                   f2_err_q;
-  logic                   f2_use_buf_q;
+  (* keep *) logic        f2_use_buf_q0;
+  (* keep *) logic        f2_use_buf_q1;
 
   // Unconditional OpenRAM capture flops (ZERO combinational logic after dout!)
   logic [31:0]            w0_dout0_raw;
@@ -103,6 +108,7 @@ module core_icache (
   logic [29:0]            miss_pa_w_q;   // PA[31:2]
   logic                   miss_way_q;
   logic                   miss_killed_q;
+  logic                   req_sent_q;
   logic                   miss_err_q;
   logic [1:0]             beat_cnt_q;
   logic                   write_hi_q;
@@ -291,11 +297,13 @@ module core_icache (
   // F2 Way-Mux & Registered Response Output (no comb kill_i -> rsp_valid_o!)
   // --------------------------------------------------------------------------
   logic [63:0] hit_data64;
-  assign hit_data64        = f2_hit_way_q ? {w1_d1_f2_q, w1_d0_f2_q}
-                                          : {w0_d1_f2_q, w0_d0_f2_q};
+  assign hit_data64[15:0]  = f2_hit_way_q0 ? w1_d0_f2_q[15:0]  : w0_d0_f2_q[15:0];
+  assign hit_data64[31:16] = f2_hit_way_q1 ? w1_d0_f2_q[31:16] : w0_d0_f2_q[31:16];
+  assign hit_data64[47:32] = f2_hit_way_q2 ? w1_d1_f2_q[15:0]  : w0_d1_f2_q[15:0];
+  assign hit_data64[63:48] = f2_hit_way_q3 ? w1_d1_f2_q[31:16] : w0_d1_f2_q[31:16];
   assign rsp_valid_o       = f2_valid_q;
-  assign rsp_data64_o      = f2_use_buf_q ? {refill_rsp_d1_q, refill_rsp_d0_q}
-                                          : hit_data64;
+  assign rsp_data64_o[31:0]  = f2_use_buf_q0 ? refill_rsp_d0_q : hit_data64[31:0];
+  assign rsp_data64_o[63:32] = f2_use_buf_q1 ? refill_rsp_d1_q : hit_data64[63:32];
   assign rsp_word1_valid_o = f2_word1_valid_q;
   assign rsp_err_o         = f2_err_q;
 
@@ -307,12 +315,12 @@ module core_icache (
     mem_rsp_ready_o = 1'b0;
 
     if (state_q == IC_REFILL_REQ) begin
-      mem_req_o.valid = 1'b1;
+      mem_req_o.valid = req_sent_q || (!kill_i && !fencei_trigger && !fencei_pend_q);
       mem_req_o.we    = 1'b0;
       mem_req_o.burst = 1'b1;
       mem_req_o.addr  = {miss_pa_w_q[29:3], 5'b00000};
     end else if (state_q == IC_UNC_REQ) begin
-      mem_req_o.valid = 1'b1;
+      mem_req_o.valid = req_sent_q || (!kill_i && !fencei_trigger && !fencei_pend_q);
       mem_req_o.we    = 1'b0;
       mem_req_o.burst = 1'b0;
       mem_req_o.addr  = {miss_pa_w_q, 2'b00};
@@ -331,10 +339,10 @@ module core_icache (
       state_q        <= IC_LOOKUP;
       valid_way0_q   <= {SETS{1'b0}};
       valid_way1_q   <= {SETS{1'b0}};
-      repl_q         <= {SETS{1'b0}};
       f1_valid_q     <= 1'b0;
       f2_valid_q     <= 1'b0;
       miss_killed_q  <= 1'b0;
+      req_sent_q     <= 1'b0;
       miss_err_q     <= 1'b0;
       beat_cnt_q     <= 2'd0;
       write_hi_q     <= 1'b0;
@@ -378,6 +386,7 @@ module core_icache (
             // F1 missed or is uncached -> transition to bus service (F0 held by req_ready_o=0)
             f1_valid_q    <= 1'b0;
             miss_killed_q <= 1'b0;
+            req_sent_q    <= 1'b0;
             miss_err_q    <= 1'b0;
             beat_cnt_q    <= 2'd0;
             write_hi_q    <= 1'b0;
@@ -390,22 +399,34 @@ module core_icache (
           end else begin
             // Normal pipelined hit / idle cycle
             if (f1_valid_q) begin
-              f2_valid_q     <= 1'b1;
-              repl_q[f1_set] <= ~f1_hit1;
+              f2_valid_q <= 1'b1;
             end
             f1_valid_q <= accept_f0;
           end
         end
 
         IC_REFILL_REQ: begin
-          if (kill_i) begin
-            miss_killed_q <= 1'b1;
-          end
-          if (mem_req_ready_i) begin
-            state_q       <= IC_REFILL_WAIT;
-            beat_cnt_q    <= 2'd0;
-            write_hi_q    <= 1'b0;
-            refill_last_q <= 1'b0;
+          if (!req_sent_q && (fencei_trigger || fencei_pend_q)) begin
+            state_q       <= IC_LOOKUP;
+            fencei_pend_q <= 1'b0;
+            fencei_done_q <= 1'b1;
+          end else if (!req_sent_q && kill_i) begin
+            // Speculative kill on 1st cycle in IC_REFILL_REQ (before valid asserted) -> abort cleanly!
+            state_q <= IC_LOOKUP;
+          end else begin
+            if (kill_i) begin
+              miss_killed_q <= 1'b1;
+            end
+            if (mem_req_ready_i) begin
+              state_q       <= IC_REFILL_WAIT;
+              req_sent_q    <= 1'b0;
+              beat_cnt_q    <= 2'd0;
+              write_hi_q    <= 1'b0;
+              refill_last_q <= 1'b0;
+            end else begin
+              // Lock valid=1 until handshake completes (strict AXI valid-ready stability!)
+              req_sent_q    <= 1'b1;
+            end
           end
         end
 
@@ -432,7 +453,6 @@ module core_icache (
                 end else begin
                   valid_way1_q[miss_set] <= 1'b1;
                 end
-                repl_q[miss_set] <= ~miss_way_q;
               end
               if (fencei_pend_q || fencei_trigger) begin
                 fencei_pend_q <= 1'b0;
@@ -449,11 +469,23 @@ module core_icache (
         end
 
         IC_UNC_REQ: begin
-          if (kill_i) begin
-            miss_killed_q <= 1'b1;
-          end
-          if (mem_req_ready_i) begin
-            state_q <= IC_UNC_WAIT;
+          if (!req_sent_q && (fencei_trigger || fencei_pend_q)) begin
+            state_q       <= IC_LOOKUP;
+            fencei_pend_q <= 1'b0;
+            fencei_done_q <= 1'b1;
+          end else if (!req_sent_q && kill_i) begin
+            // Speculative kill on 1st cycle in IC_UNC_REQ (before valid asserted) -> abort cleanly!
+            state_q <= IC_LOOKUP;
+          end else begin
+            if (kill_i) begin
+              miss_killed_q <= 1'b1;
+            end
+            if (mem_req_ready_i) begin
+              state_q    <= IC_UNC_WAIT;
+              req_sent_q <= 1'b0;
+            end else begin
+              req_sent_q <= 1'b1;
+            end
           end
         end
 
@@ -493,10 +525,15 @@ module core_icache (
             miss_way_q    <= f1_victim_way;
           end else begin
             if (f1_valid_q) begin
-              f2_hit_way_q     <= f1_hit1;
+              repl_q[f1_set]   <= ~f1_hit1;
+              f2_hit_way_q0    <= f1_hit1;
+              f2_hit_way_q1    <= f1_hit1;
+              f2_hit_way_q2    <= f1_hit1;
+              f2_hit_way_q3    <= f1_hit1;
               f2_word1_valid_q <= (f1_word0 != 3'b111);
               f2_err_q         <= 1'b0;
-              f2_use_buf_q     <= 1'b0;
+              f2_use_buf_q0    <= 1'b0;
+              f2_use_buf_q1    <= 1'b0;
             end
             if (accept_f0) begin
               f1_va_idx_q   <= req_va_i[10:2];
@@ -529,10 +566,12 @@ module core_icache (
             end else begin
               tag_way1_q[miss_set] <= miss_tag;
             end
+            repl_q[miss_set] <= ~miss_way_q;
           end
           f2_word1_valid_q <= miss_has_word1;
           f2_err_q         <= miss_err_q;
-          f2_use_buf_q     <= 1'b1;
+          f2_use_buf_q0    <= 1'b1;
+          f2_use_buf_q1    <= 1'b1;
         end
       end
 
@@ -542,7 +581,8 @@ module core_icache (
           refill_rsp_d1_q  <= 32'd0;
           f2_word1_valid_q <= 1'b0;
           f2_err_q         <= mem_rsp_i.err;
-          f2_use_buf_q     <= 1'b1;
+          f2_use_buf_q0    <= 1'b1;
+          f2_use_buf_q1    <= 1'b1;
         end
       end
 

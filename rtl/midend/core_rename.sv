@@ -21,12 +21,15 @@ module core_rename (
   input  dec_uop_t [1:0]               dec_i,
   output logic [1:0]                   dec_ready_o,
 
-  // Resource availability from ROB, 3 Split IQs, and MemBlock LQ/SQ
+  // Resource availability from ROB, 3 Split IQs (T1-2: 1-bit registered ge1/ge2), and MemBlock LQ/SQ
   input  logic [CORE_ROB_W:0]          rob_free_cnt_i,
   input  logic [CORE_ROB_W-1:0]        rob_tail_i,
-  input  logic [CORE_IQ_W:0]           iq0_free_cnt_i,
-  input  logic [CORE_IQ_W:0]           iq1_free_cnt_i,
-  input  logic [CORE_IQ_W:0]           iqm_free_cnt_i,
+  input  logic                         iq0_ge1_i,
+  input  logic                         iq0_ge2_i,
+  input  logic                         iq1_ge1_i,
+  input  logic                         iq1_ge2_i,
+  input  logic                         iqm_ge1_i,
+  input  logic                         iqm_ge2_i,
   input  logic [CORE_LQ_W:0]           lq_free_cnt_i,
   input  logic [CORE_SQ_W:0]           sq_free_cnt_i,
   input  logic [1:0][CORE_LQ_W-1:0]    alloc_lq_idx_i,
@@ -69,11 +72,14 @@ module core_rename (
   // Physical Register Busy Bitvector (1 = result not yet woken/written)
   logic [CORE_PRF_ENTRIES-1:0] busy_q;
 
-  // 4-Slot Branch Checkpoint Storage
+  // 4-Slot Branch Checkpoint Storage (chkpt_valid_q async-reset; payloads unreset dfxtp per T1-13)
   logic [CORE_BR_CHKPT_NUM-1:0]                      chkpt_valid_q;
   logic [CORE_BR_CHKPT_NUM-1:0][CORE_BR_MASK_W-1:0]  chkpt_dep_mask_q;
   logic [CORE_BR_CHKPT_NUM-1:0][5:0]                 chkpt_fl_head_q;
   logic [CORE_PRF_W-1:0]                             chkpt_srat_q [0:CORE_BR_CHKPT_NUM-1][0:31];
+
+  // T1-2: 1-bit round-robin toggle for pure ALU IQ0/IQ1 balancing
+  logic                                              alu_rr_q;
 
   // Active unresolved branch mask
   logic [CORE_BR_MASK_W-1:0] active_br_mask;
@@ -97,32 +103,40 @@ module core_rename (
     end
   end
 
-  // Dynamic IQ routing (balance pure ALU across IQ0 / IQ1)
+  // T1-2: Fast 1-bit ge1/ge2 + conflict-aware round-robin IQ routing (zero 4-bit comparators!)
   logic [1:0] iq_sel_0, iq_sel_1;
   always_comb begin
+    logic pref_iq0;
+    // Prefer whichever ALU IQ has >=2 free slots over one with 1; tie-break with alu_rr_q
+    pref_iq0 = !iq1_ge1_i                ? 1'b1 :
+               !iq0_ge1_i                ? 1'b0 :
+               (iq0_ge2_i && !iq1_ge2_i) ? 1'b1 :
+               (iq1_ge2_i && !iq0_ge2_i) ? 1'b0 :
+               !alu_rr_q;
+
     iq_sel_0 = dec_i[0].iq_sel;
     iq_sel_1 = dec_i[1].iq_sel;
 
-    if (dec_i[0].any_alu && dec_i[1].valid && dec_i[1].any_alu) begin
-      if (iq0_free_cnt_i >= iq1_free_cnt_i) begin
-        iq_sel_0 = IQ_SEL_ALU0;
-        iq_sel_1 = IQ_SEL_ALU1;
-      end else begin
+    if (dec_i[0].any_alu) begin
+      // Steer Slot 0 pure ALU away from Slot 1's fixed IQ (BRU on IQ0 / MDU-CSR on IQ1)
+      if (dec_i[1].valid && !dec_i[1].exc_valid && !dec_i[1].any_alu &&
+          (dec_i[1].iq_sel == IQ_SEL_ALU0) && iq1_ge1_i) begin
         iq_sel_0 = IQ_SEL_ALU1;
-        iq_sel_1 = IQ_SEL_ALU0;
+      end else if (dec_i[1].valid && !dec_i[1].exc_valid && !dec_i[1].any_alu &&
+                   (dec_i[1].iq_sel == IQ_SEL_ALU1) && iq0_ge1_i) begin
+        iq_sel_0 = IQ_SEL_ALU0;
+      end else begin
+        iq_sel_0 = pref_iq0 ? IQ_SEL_ALU0 : IQ_SEL_ALU1;
       end
-    end else begin
-      if (dec_i[0].any_alu) begin
-        iq_sel_0 = (iq0_free_cnt_i >= iq1_free_cnt_i) ? IQ_SEL_ALU0 : IQ_SEL_ALU1;
-      end
-      if (dec_i[1].any_alu) begin
-        if (iq_sel_0 == IQ_SEL_ALU0) begin
-          iq_sel_1 = (iq1_free_cnt_i > 0) ? IQ_SEL_ALU1 : IQ_SEL_ALU0;
-        end else if (iq_sel_0 == IQ_SEL_ALU1) begin
-          iq_sel_1 = (iq0_free_cnt_i > 0) ? IQ_SEL_ALU0 : IQ_SEL_ALU1;
-        end else begin
-          iq_sel_1 = (iq0_free_cnt_i >= iq1_free_cnt_i) ? IQ_SEL_ALU0 : IQ_SEL_ALU1;
-        end
+    end
+
+    if (dec_i[1].any_alu) begin
+      if (dec_i[0].valid && !dec_i[0].exc_valid && (iq_sel_0 == IQ_SEL_ALU0)) begin
+        iq_sel_1 = iq1_ge1_i ? IQ_SEL_ALU1 : IQ_SEL_ALU0;
+      end else if (dec_i[0].valid && !dec_i[0].exc_valid && (iq_sel_0 == IQ_SEL_ALU1)) begin
+        iq_sel_1 = iq0_ge1_i ? IQ_SEL_ALU0 : IQ_SEL_ALU1;
+      end else begin
+        iq_sel_1 = pref_iq0 ? IQ_SEL_ALU0 : IQ_SEL_ALU1;
       end
     end
   end
@@ -149,17 +163,13 @@ module core_rename (
 
   always_comb begin
     logic [5:0]            fl_req0, fl_req01;
-    logic [CORE_IQ_W:0]    q0_req01, q1_req01, qm_req01;
     logic [CORE_LQ_W:0]    lq_req0, lq_req01;
     logic [CORE_SQ_W:0]    sq_req0, sq_req01;
     logic                  br_ok0, br_ok1;
+    logic                  iq_ok0, iq_ok1;
 
     fl_req0  = need_rd0 ? 6'd1 : 6'd0;
     fl_req01 = fl_req0 + (need_rd1 ? 6'd1 : 6'd0);
-
-    q0_req01 = (need_iq0_0 ? 4'd1 : 4'd0) + (need_iq0_1 ? 4'd1 : 4'd0);
-    q1_req01 = (need_iq1_0 ? 4'd1 : 4'd0) + (need_iq1_1 ? 4'd1 : 4'd0);
-    qm_req01 = (need_iqm_0 ? 4'd1 : 4'd0) + (need_iqm_1 ? 4'd1 : 4'd0);
 
     lq_req0  = (dec_i[0].valid && !dec_i[0].exc_valid && dec_i[0].is_load)  ? 4'd1 : 4'd0;
     lq_req01 = lq_req0 + ((dec_i[1].valid && !dec_i[1].exc_valid && dec_i[1].is_load) ? 4'd1 : 4'd0);
@@ -170,12 +180,18 @@ module core_rename (
     // Allow at most 1 checkpoint allocation per cycle (if slot0 is branch, slot1 cannot also be branch)
     br_ok1   = !dec_i[1].is_branch || (!dec_i[0].is_branch && chkpt_avail);
 
+    iq_ok0   = (!need_iq0_0 || iq0_ge1_i) &&
+               (!need_iq1_0 || iq1_ge1_i) &&
+               (!need_iqm_0 || iqm_ge1_i);
+
+    iq_ok1   = (!need_iq0_1 || (need_iq0_0 ? iq0_ge2_i : iq0_ge1_i)) &&
+               (!need_iq1_1 || (need_iq1_0 ? iq1_ge2_i : iq1_ge1_i)) &&
+               (!need_iqm_1 || (need_iqm_0 ? iqm_ge2_i : iqm_ge1_i));
+
     can_disp0 = !stall_redirect && dec_i[0].valid &&
                 (rob_free_cnt_i >= 6'd1) &&
                 (fl_free_cnt >= fl_req0) &&
-                (!need_iq0_0 || (iq0_free_cnt_i >= 4'd1)) &&
-                (!need_iq1_0 || (iq1_free_cnt_i >= 4'd1)) &&
-                (!need_iqm_0 || (iqm_free_cnt_i >= 4'd1)) &&
+                iq_ok0 &&
                 (lq_free_cnt_i >= lq_req0) &&
                 (sq_free_cnt_i >= sq_req0) &&
                 br_ok0;
@@ -185,9 +201,7 @@ module core_rename (
                 !dec_i[0].exc_valid && !dec_i[1].exc_valid &&
                 (rob_free_cnt_i >= 6'd2) &&
                 (fl_free_cnt >= fl_req01) &&
-                (iq0_free_cnt_i >= q0_req01) &&
-                (iq1_free_cnt_i >= q1_req01) &&
-                (iqm_free_cnt_i >= qm_req01) &&
+                iq_ok1 &&
                 (lq_free_cnt_i >= lq_req01) &&
                 (sq_free_cnt_i >= sq_req01) &&
                 br_ok1;
@@ -392,7 +406,7 @@ module core_rename (
     next_busy_norm[0] = 1'b0;
   end
 
-  // Sequential Update: aRAT, sRAT, 3-Pointer Freelist, Busy Table, 4-Checkpoints
+  // Sequential Update: aRAT, sRAT, 3-Pointer Freelist, Busy Table, Checkpoint Valid & ALU RR
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       for (int i = 0; i < 32; i = i + 1) begin
@@ -405,10 +419,7 @@ module core_rename (
       fl_tail_q      <= 6'd32;
       busy_q         <= {CORE_PRF_ENTRIES{1'b0}};
       chkpt_valid_q  <= 4'b0000;
-      for (int c = 0; c < CORE_BR_CHKPT_NUM; c = c + 1) begin
-        chkpt_dep_mask_q[c] <= 4'b0000;
-        chkpt_fl_head_q[c]  <= 6'd0;
-      end
+      alu_rr_q       <= 1'b0;
     end else begin
       // 1. Architectural commit updates (always applied, even on trap_flush!)
       if (c0_alloc) begin
@@ -437,9 +448,6 @@ module core_rename (
         fl_head_q     <= next_fl_comm_head;
         busy_q        <= {CORE_PRF_ENTRIES{1'b0}};
         chkpt_valid_q <= 4'b0000;
-        for (int c = 0; c < CORE_BR_CHKPT_NUM; c = c + 1) begin
-          chkpt_dep_mask_q[c] <= 4'b0000;
-        end
       end else if (br_redir_i.valid && br_redir_i.mispred) begin
         // 1-cycle recovery from branch checkpoint[cid]
         for (int i = 0; i < 32; i = i + 1) begin
@@ -449,55 +457,71 @@ module core_rename (
         busy_q    <= busy_live;
 
         // Free this checkpoint AND kill all younger nested checkpoints depending on it
+        // (gated with chkpt_valid_q[c] for VCS 4-state X-clean unreset chkpt_dep_mask_q!)
         for (int c = 0; c < CORE_BR_CHKPT_NUM; c = c + 1) begin
           if ((c[CORE_BR_ID_W-1:0] == br_redir_i.chkpt_id) ||
-              ((chkpt_dep_mask_q[c] & br_redir_i.chkpt_mask) != 4'b0000)) begin
-            chkpt_valid_q[c]    <= 1'b0;
-            chkpt_dep_mask_q[c] <= 4'b0000;
+              (chkpt_valid_q[c] && ((chkpt_dep_mask_q[c] & br_redir_i.chkpt_mask) != 4'b0000))) begin
+            chkpt_valid_q[c] <= 1'b0;
           end
         end
       end else begin
         // Normal cycle: clear resolved branch bit if any, then apply 2-wide rename
         if (br_redir_i.valid && !br_redir_i.mispred) begin
           chkpt_valid_q[br_redir_i.chkpt_id] <= 1'b0;
-          for (int c = 0; c < CORE_BR_CHKPT_NUM; c = c + 1) begin
-            chkpt_dep_mask_q[c] <= chkpt_dep_mask_q[c] & ~br_redir_i.chkpt_mask;
-          end
         end
 
         if (can_disp0 && need_rd0) srat_q[dec_i[0].rd] <= pd0;
         if (can_disp1 && need_rd1) srat_q[dec_i[1].rd] <= pd1;
 
-        if (can_disp0 && dec_i[0].is_branch) begin
-          chkpt_valid_q[free_chkpt_id]    <= 1'b1;
-          chkpt_dep_mask_q[free_chkpt_id] <= base_br_mask;
-          chkpt_fl_head_q[free_chkpt_id]  <= fl_head_post0;
-          for (int i = 0; i < 32; i = i + 1) begin
-            if (need_rd0 && (dec_i[0].rd == i[4:0])) begin
-              chkpt_srat_q[free_chkpt_id][i] <= pd0;
-            end else begin
-              chkpt_srat_q[free_chkpt_id][i] <= srat_q[i];
-            end
-          end
+        if ((can_disp0 && dec_i[0].is_branch) || (can_disp1 && dec_i[1].is_branch)) begin
+          chkpt_valid_q[free_chkpt_id] <= 1'b1;
         end
 
-        if (can_disp1 && dec_i[1].is_branch) begin
-          chkpt_valid_q[free_chkpt_id]    <= 1'b1;
-          chkpt_dep_mask_q[free_chkpt_id] <= base_br_mask;
-          chkpt_fl_head_q[free_chkpt_id]  <= next_fl_head_norm;
-          for (int i = 0; i < 32; i = i + 1) begin
-            if (need_rd1 && (dec_i[1].rd == i[4:0])) begin
-              chkpt_srat_q[free_chkpt_id][i] <= pd1;
-            end else if (can_disp0 && need_rd0 && (dec_i[0].rd == i[4:0])) begin
-              chkpt_srat_q[free_chkpt_id][i] <= pd0;
-            end else begin
-              chkpt_srat_q[free_chkpt_id][i] <= srat_q[i];
-            end
-          end
+        if ((can_disp0 && dec_i[0].any_alu) ^ (can_disp1 && dec_i[1].any_alu)) begin
+          alu_rr_q <= !alu_rr_q;
         end
 
         busy_q    <= next_busy_norm;
         fl_head_q <= next_fl_head_norm;
+      end
+    end
+  end
+
+  // T1-13: Unreset checkpoint payloads (dfxtp; strictly gated by chkpt_valid_q for VCS X-clean!)
+  always_ff @(posedge clk_i) begin
+    if (!trap_flush_i.flush_valid && !(br_redir_i.valid && br_redir_i.mispred)) begin
+      if (br_redir_i.valid && !br_redir_i.mispred) begin
+        for (int c = 0; c < CORE_BR_CHKPT_NUM; c = c + 1) begin
+          if (chkpt_valid_q[c]) begin
+            chkpt_dep_mask_q[c] <= chkpt_dep_mask_q[c] & ~br_redir_i.chkpt_mask;
+          end
+        end
+      end
+
+      if (can_disp0 && dec_i[0].is_branch) begin
+        chkpt_dep_mask_q[free_chkpt_id] <= base_br_mask;
+        chkpt_fl_head_q[free_chkpt_id]  <= fl_head_post0;
+        for (int i = 0; i < 32; i = i + 1) begin
+          if (need_rd0 && (dec_i[0].rd == i[4:0])) begin
+            chkpt_srat_q[free_chkpt_id][i] <= pd0;
+          end else begin
+            chkpt_srat_q[free_chkpt_id][i] <= srat_q[i];
+          end
+        end
+      end
+
+      if (can_disp1 && dec_i[1].is_branch) begin
+        chkpt_dep_mask_q[free_chkpt_id] <= base_br_mask;
+        chkpt_fl_head_q[free_chkpt_id]  <= next_fl_head_norm;
+        for (int i = 0; i < 32; i = i + 1) begin
+          if (need_rd1 && (dec_i[1].rd == i[4:0])) begin
+            chkpt_srat_q[free_chkpt_id][i] <= pd1;
+          end else if (can_disp0 && need_rd0 && (dec_i[0].rd == i[4:0])) begin
+            chkpt_srat_q[free_chkpt_id][i] <= pd0;
+          end else begin
+            chkpt_srat_q[free_chkpt_id][i] <= srat_q[i];
+          end
+        end
       end
     end
   end

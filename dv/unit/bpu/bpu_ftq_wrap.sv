@@ -89,7 +89,7 @@ module bpu_ftq_wrap #(
   bpu_pred_t                   s2_pred;
   logic                        s3_override;
   bpu_pred_t                   s3_pred;
-  bpu_pred_t                   ifu_req_pred;
+  ftq_ifu_req_t                ifu_req_pred;
 
   logic [CORE_RAS_W-1:0]       br_recover_ras_tos;
   logic [30:0]                 br_recover_ras_top;
@@ -137,7 +137,9 @@ module bpu_ftq_wrap #(
     .train_i              (train_pkt)
   );
 
-  core_ftq u_ftq (
+  core_ftq #(
+    .BPU_PROFILE (BPU_PROFILE)
+  ) u_ftq (
     .clk_i                (clk_i),
     .rst_ni               (rst_ni),
     .ftq_ready_o          (ftq_ready),
@@ -177,12 +179,12 @@ module bpu_ftq_wrap #(
   assign ifu_req_cfi_valid_o   = ifu_req_pred.cfi_valid;
   assign ifu_req_cfi_offset_o  = ifu_req_pred.cfi_offset;
   assign ifu_req_cfi_is_rvc_o  = ifu_req_pred.cfi_is_rvc;
-  assign ifu_req_cfi_type_o    = ifu_req_pred.cfi_type;
+  assign ifu_req_cfi_type_o    = CFI_NONE;
   assign ifu_req_pred_taken_o  = ifu_req_pred.pred_taken;
-  assign ifu_req_pred_target_o = ifu_req_pred.pred_target;
-  assign ifu_req_ras_tos_o     = ifu_req_pred.ras_tos;
-  assign ifu_req_ras_top_val_o = ifu_req_pred.ras_top_val;
-  assign ifu_req_meta_o        = ifu_req_pred.meta;
+  assign ifu_req_pred_target_o = 31'd0;
+  assign ifu_req_ras_tos_o     = {CORE_RAS_W{1'b0}};
+  assign ifu_req_ras_top_val_o = 31'd0;
+  assign ifu_req_meta_o        = {CORE_BPU_META_W{1'b0}};
 
   assign obs_ftq_ready_o       = ftq_ready;
   assign obs_s1_valid_o        = s1_pred.valid;
@@ -198,8 +200,5 @@ module bpu_ftq_wrap #(
   assign obs_s3_pred_taken_o   = s3_pred.pred_taken;
   assign obs_s3_pred_target_o  = s3_pred.pred_target;
   assign obs_train_valid_o     = train_pkt.valid;
-
-  logic unused_ok;
-  assign unused_ok = &{1'b0, ifu_req_pred.valid};
 
 endmodule

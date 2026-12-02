@@ -16,6 +16,8 @@
 
 using namespace corekernel;
 
+double sc_time_stamp() { return 0.0; }
+
 struct MockSqEntry {
   bool     valid     = false;
   bool     committed = false;

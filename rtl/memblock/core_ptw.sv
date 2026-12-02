@@ -4,18 +4,10 @@
 // Features:
 //   - Compact 3-state fused FSM (PTW_IDLE -> PTW_PTE_REQ -> PTW_PTE_WAIT),
 //     walking Sv32 Level 1 (4 MiB) and Level 0 (4 KiB).
-//   - Exact Sv32 PTE decode rules verified against vsp_ptw:
-//       * Malformed: !V or (W && !R) -> Page Fault
-//       * Non-leaf reserved bits: (U || A || D) != 0 -> Page Fault
-//       * Level 0 non-leaf -> Page Fault
-//       * Level 1 leaf misaligned superpage (PPN[9:0] != 0) -> Page Fault
-//       * 34-bit physical address > 32-bit range (PPN[21:20] != 0) -> Access Fault
-//       * Lower physical memory/PMA error -> Access Fault
-//       * Ancestor Global (G) bit propagation from L1 non-leaf into L0 leaf
-//   - Speculative abort via kill_i (cleanly cancels unaccepted PTE_REQ or
-//     discards in-flight PTE_WAIT response without breaking memory handshake).
-//   - Stale-walk suppression via walk_stale_q set on sfence_i so an in-flight
-//     walk NEVER refills stale translations into iTLB/dTLB.
+//   - T1-9 : Decouples mem_req_valid_o from combinational kill_i/sfence_i using
+//            killed_q/walk_stale_q (severs u_ifu -> u_ptw -> u_memblock/pr_state_q!).
+//   - T1-13: Only control FFs (state_q, level_q, killed_q, walk_stale_q, rsp_v_q)
+//            use async reset; ~120 payload FFs use compact unreset dfxtp (VCS X-clean).
 //   - Yosys 0.38 + Verilator 4.028 + VCS 2018.09 triple-tool compatible.
 
 `timescale 1ns/1ps
@@ -61,17 +53,20 @@ module core_ptw (
     PTW_PTE_WAIT = 2'd2
   } ptw_state_e;
 
+  // Async-reset control FFs ONLY (~6 FFs)
   ptw_state_e             state_q;
+  logic                   level_q;       // 1 = Level 1 (4 MiB), 0 = Level 0 (4 KiB)
+  logic                   killed_q;
+  logic                   walk_stale_q;
+  logic                   rsp_v_q;
+
+  // Unreset payload FFs (dfxtp; strictly gated by state_q / rsp_v_q for VCS X-clean!)
   logic                   is_data_q;
   logic [31:0]            vaddr_q;
   logic [CORE_ASID_W-1:0] asid_q;
   logic [21:0]            table_ppn_q;
-  logic                   level_q;       // 1 = Level 1 (4 MiB), 0 = Level 0 (4 KiB)
   logic                   ancestor_g_q;
-  logic                   killed_q;
-  logic                   walk_stale_q;
-
-  ptw_rsp_t               rsp_q;
+  ptw_rsp_t               rsp_pay_q;
   logic [CORE_ASID_W-1:0] rsp_asid_q;
 
   // --------------------------------------------------------------------------
@@ -136,78 +131,74 @@ module core_ptw (
   end
 
   // --------------------------------------------------------------------------
-  // 3. Outputs
+  // 3. Outputs (T1-9: mem_req_valid_o purely from local FFs, decoupled from kill_i/sfence_i!)
   // --------------------------------------------------------------------------
-  assign req_ready_o     = rst_ni && (state_q == PTW_IDLE) && !rsp_q.valid;
+  assign req_ready_o     = rst_ni && (state_q == PTW_IDLE) && !rsp_v_q;
   assign mem_req_valid_o = (state_q == PTW_PTE_REQ) && pte_addr_fits &&
-                           !kill_i && !killed_q && !sfence_i && !walk_stale_q;
+                           !killed_q && !walk_stale_q;
   assign mem_req_paddr_o = pte_paddr;
 
-  // Decouple rsp_o.valid from combinational kill_i (severs u_ifu->ptw_kill->rsp_o->u_ifu loop;
-  // iTLB direct-hit checks VPN match and LQ/SQ/AE already guard/squash killed entries!)
   always_comb begin
-    rsp_o       = rsp_q;
-    rsp_o.valid = rsp_q.valid && !sfence_i;
+    rsp_o       = rsp_pay_q;
+    rsp_o.valid = rsp_v_q && !sfence_i;
   end
 
   assign rsp_asid_o    = rsp_asid_q;
   assign rsp_stale_o   = sfence_i || walk_stale_q;
-  assign busy_o        = (state_q != PTW_IDLE) || rsp_q.valid;
+  assign busy_o        = (state_q != PTW_IDLE) || rsp_v_q;
   assign cur_is_data_o = is_data_q;
   assign cur_vaddr_o   = vaddr_q;
 
   // --------------------------------------------------------------------------
-  // 4. Fused 3-State FSM
+  // 4. Fused 3-State FSM (Async-Reset Control FFs ONLY)
   // --------------------------------------------------------------------------
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       state_q      <= PTW_IDLE;
-      is_data_q    <= 1'b0;
-      vaddr_q      <= 32'd0;
-      asid_q       <= {CORE_ASID_W{1'b0}};
-      table_ppn_q  <= 22'd0;
       level_q      <= 1'b1;
-      ancestor_g_q <= 1'b0;
       killed_q     <= 1'b0;
       walk_stale_q <= 1'b0;
-      rsp_q        <= '0;
-      rsp_asid_q   <= {CORE_ASID_W{1'b0}};
+      rsp_v_q      <= 1'b0;
     end else begin
       // Default: 1-cycle response pulse clears automatically
-      rsp_q.valid <= 1'b0;
+      rsp_v_q <= 1'b0;
 
       case (state_q)
         PTW_IDLE: begin
           killed_q     <= 1'b0;
           walk_stale_q <= 1'b0;
           if (req_i.valid && req_ready_o && !kill_i && !sfence_i) begin
-            is_data_q    <= req_i.is_data;
-            vaddr_q      <= req_i.vaddr;
-            asid_q       <= req_asid_i;
-            table_ppn_q  <= req_i.root_ppn;
-            level_q      <= 1'b1;
-            ancestor_g_q <= 1'b0;
-            state_q      <= PTW_PTE_REQ;
+            level_q <= 1'b1;
+            state_q <= PTW_PTE_REQ;
           end
         end
 
         PTW_PTE_REQ: begin
-          if (kill_i || killed_q || sfence_i || walk_stale_q) begin
-            // Unaccepted request aborted immediately with zero bus side-effect
+          if (killed_q || walk_stale_q) begin
+            // Already killed prior to issuing PTE request (mem_req_valid_o == 0)
             killed_q     <= 1'b0;
             walk_stale_q <= 1'b0;
             state_q      <= PTW_IDLE;
           end else if (!pte_addr_fits) begin
-            // Table physical address exceeds 32-bit physical space -> Access Fault
-            rsp_q              <= '0;
-            rsp_q.valid        <= 1'b1;
-            rsp_q.is_data      <= is_data_q;
-            rsp_q.vpn          <= vaddr_q[31:12];
-            rsp_q.access_fault <= 1'b1;
-            rsp_asid_q         <= asid_q;
-            state_q            <= PTW_IDLE;
+            // Table physical address exceeds 32-bit physical space -> Access Fault (mem_req_valid_o == 0)
+            if (kill_i || sfence_i) begin
+              killed_q     <= 1'b0;
+              walk_stale_q <= 1'b0;
+              state_q      <= PTW_IDLE;
+            end else begin
+              rsp_v_q <= 1'b1;
+              state_q <= PTW_IDLE;
+            end
           end else if (mem_req_ready_i) begin
+            // Request was accepted by coherent reader -> MUST wait for response & discard if killed!
+            if (kill_i)   killed_q     <= 1'b1;
+            if (sfence_i) walk_stale_q <= 1'b1;
             state_q <= PTW_PTE_WAIT;
+          end else if (kill_i || sfence_i) begin
+            // Unaccepted request aborted cleanly with zero bus side-effect
+            killed_q     <= 1'b0;
+            walk_stale_q <= 1'b0;
+            state_q      <= PTW_IDLE;
           end
         end
 
@@ -218,58 +209,14 @@ module core_ptw (
               killed_q     <= 1'b0;
               walk_stale_q <= 1'b0;
               state_q      <= PTW_IDLE;
-            end else if (mem_rsp_err_i) begin
-              // Physical memory / PMA access fault while fetching PTE
-              rsp_q              <= '0;
-              rsp_q.valid        <= 1'b1;
-              rsp_q.is_data      <= is_data_q;
-              rsp_q.vpn          <= vaddr_q[31:12];
-              rsp_q.access_fault <= 1'b1;
-              rsp_asid_q         <= asid_q;
-              state_q            <= PTW_IDLE;
-            end else if (pte_is_malformed) begin
-              // !V or (W && !R) -> Page Fault
-              rsp_q         <= '0;
-              rsp_q.valid   <= 1'b1;
-              rsp_q.is_data <= is_data_q;
-              rsp_q.vpn     <= vaddr_q[31:12];
-              rsp_q.fault   <= 1'b1;
-              rsp_asid_q    <= asid_q;
-              state_q       <= PTW_IDLE;
-            end else if (pte_is_leaf) begin
-              rsp_q         <= '0;
-              rsp_q.valid   <= 1'b1;
-              rsp_q.is_data <= is_data_q;
-              rsp_q.vpn     <= vaddr_q[31:12];
-              rsp_asid_q    <= asid_q;
-
-              if (level_q && !superpage_aligned) begin
-                // Misaligned 4 MiB superpage (PPN[9:0] != 0) -> Page Fault
-                rsp_q.fault <= 1'b1;
-              end else if (!decoded_ppn_fits) begin
-                // Leaf physical address exceeds 32-bit range -> Access Fault
-                rsp_q.access_fault <= 1'b1;
-              end else begin
-                rsp_q.ppn          <= pte_ppn[19:0];
-                rsp_q.is_superpage <= level_q;
-                rsp_q.pte_flags    <= final_flags;
-              end
+            end else if (mem_rsp_err_i || pte_is_malformed || pte_is_leaf ||
+                         !level_q || !pte_nonleaf_rsvd_ok) begin
+              rsp_v_q <= 1'b1;
               state_q <= PTW_IDLE;
-            end else if (!level_q || !pte_nonleaf_rsvd_ok) begin
-              // Level 0 non-leaf, or non-leaf with U/A/D != 0 -> Page Fault
-              rsp_q         <= '0;
-              rsp_q.valid   <= 1'b1;
-              rsp_q.is_data <= is_data_q;
-              rsp_q.vpn     <= vaddr_q[31:12];
-              rsp_q.fault   <= 1'b1;
-              rsp_asid_q    <= asid_q;
-              state_q       <= PTW_IDLE;
             end else begin
-              // Valid L1 non-leaf pointer -> descend to L0 and propagate G bit
-              table_ppn_q  <= pte_ppn;
-              level_q      <= 1'b0;
-              ancestor_g_q <= ancestor_g_q || pte_g;
-              state_q      <= PTW_PTE_REQ;
+              // Valid L1 non-leaf pointer -> descend to L0
+              level_q <= 1'b0;
+              state_q <= PTW_PTE_REQ;
             end
           end else begin
             // Latch any kill or SFENCE arriving while memory read is in flight
@@ -285,6 +232,74 @@ module core_ptw (
         end
       endcase
     end
+  end
+
+  // Unreset Payload Registers (dfxtp; strictly written on state transitions before any read!)
+  always_ff @(posedge clk_i) begin
+    case (state_q)
+      PTW_IDLE: begin
+        if (req_i.valid && req_ready_o && !kill_i && !sfence_i) begin
+          is_data_q    <= req_i.is_data;
+          vaddr_q      <= req_i.vaddr;
+          asid_q       <= req_asid_i;
+          table_ppn_q  <= req_i.root_ppn;
+          ancestor_g_q <= 1'b0;
+        end
+      end
+
+      PTW_PTE_REQ: begin
+        if (!killed_q && !walk_stale_q && !pte_addr_fits && !kill_i && !sfence_i) begin
+          rsp_pay_q              <= '0;
+          rsp_pay_q.is_data      <= is_data_q;
+          rsp_pay_q.vpn          <= vaddr_q[31:12];
+          rsp_pay_q.access_fault <= 1'b1;
+          rsp_asid_q             <= asid_q;
+        end
+      end
+
+      PTW_PTE_WAIT: begin
+        if (mem_rsp_valid_i && !(killed_q || kill_i || walk_stale_q || sfence_i)) begin
+          if (mem_rsp_err_i) begin
+            rsp_pay_q              <= '0;
+            rsp_pay_q.is_data      <= is_data_q;
+            rsp_pay_q.vpn          <= vaddr_q[31:12];
+            rsp_pay_q.access_fault <= 1'b1;
+            rsp_asid_q             <= asid_q;
+          end else if (pte_is_malformed) begin
+            rsp_pay_q         <= '0;
+            rsp_pay_q.is_data <= is_data_q;
+            rsp_pay_q.vpn     <= vaddr_q[31:12];
+            rsp_pay_q.fault   <= 1'b1;
+            rsp_asid_q        <= asid_q;
+          end else if (pte_is_leaf) begin
+            rsp_pay_q         <= '0;
+            rsp_pay_q.is_data <= is_data_q;
+            rsp_pay_q.vpn     <= vaddr_q[31:12];
+            rsp_asid_q        <= asid_q;
+            if (level_q && !superpage_aligned) begin
+              rsp_pay_q.fault <= 1'b1;
+            end else if (!decoded_ppn_fits) begin
+              rsp_pay_q.access_fault <= 1'b1;
+            end else begin
+              rsp_pay_q.ppn          <= pte_ppn[19:0];
+              rsp_pay_q.is_superpage <= level_q;
+              rsp_pay_q.pte_flags    <= final_flags;
+            end
+          end else if (!level_q || !pte_nonleaf_rsvd_ok) begin
+            rsp_pay_q         <= '0;
+            rsp_pay_q.is_data <= is_data_q;
+            rsp_pay_q.vpn     <= vaddr_q[31:12];
+            rsp_pay_q.fault   <= 1'b1;
+            rsp_asid_q        <= asid_q;
+          end else begin
+            table_ppn_q  <= pte_ppn;
+            ancestor_g_q <= ancestor_g_q || pte_g;
+          end
+        end
+      end
+
+      default: begin end
+    endcase
   end
 
   logic unused_ptw_ok;
