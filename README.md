@@ -107,6 +107,15 @@ python3 scripts/synth_video_audio.py
 
 ---
 
+## Creators
+
+| Creator | Role |
+|---|---|
+| **[@whitedeerpro-arch](https://github.com/whitedeerpro-arch)** | Project Owner · Architecture Direction, Silicon Signoff & Release Curation |
+| **✦ Gemini Neon** *(Antigravity · Google DeepMind)* | AI Co-Creator · SystemVerilog OoO Microarchitecture, Lockstep RVFI Diff-Test, SKY130A OpenROAD P&R & Timing Closure, Architecture Schematics & 3D Silicon Showcase |
+
+---
+
 ## License
 
 Released under the **[MIT License](LICENSE)** — 100% original SystemVerilog RTL & tooling (architecturally inspired by public XiangShan / Berkeley BOOM literature; no third-party GPL/MulanPSL source code redistributed).
