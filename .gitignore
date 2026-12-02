@@ -43,4 +43,7 @@ pnr/results/*.spice
 
 # Rendered videos & large media assets
 *.mp4
+*.mov
+*.wav
 results/videos/
+.DS_Store

@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0D162B"/>
+      <stop offset="50%" stop-color="#132240"/>
+      <stop offset="100%" stop-color="#191B3A"/>
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="16%" cy="50%" r="36%">
+      <stop offset="0%" stop-color="#00F0FF" stop-opacity="0.34"/>
+      <stop offset="60%" stop-color="#38A0FF" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#00F0FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowViolet" cx="84%" cy="32%" r="38%">
+      <stop offset="0%" stop-color="#C84BFF" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#C84BFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="starGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00F0FF"/>
+      <stop offset="45%" stop-color="#48A8FF"/>
+      <stop offset="100%" stop-color="#C84BFF"/>
+    </linearGradient>
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="58%" stop-color="#B8F3FF"/>
+      <stop offset="100%" stop-color="#E2B8FF"/>
+    </linearGradient>
+    <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00F0FF" stop-opacity="0.85"/>
+      <stop offset="50%" stop-color="#38A0FF" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#C84BFF" stop-opacity="0.85"/>
+    </linearGradient>
+    <filter id="neonBloom" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="10" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#2D4A78" stroke-width="0.6" stroke-opacity="0.32"/>
+    </pattern>
+  </defs>
+
+  <!-- Luminous Cyber-Neon Card Background -->
+  <rect x="2" y="2" width="1196" height="316" rx="18" fill="url(#bg)"/>
+  <rect x="2" y="2" width="1196" height="316" rx="18" fill="url(#grid)"/>
+  <rect x="2" y="2" width="1196" height="316" rx="18" fill="url(#glowCyan)"/>
+  <rect x="2" y="2" width="1196" height="316" rx="18" fill="url(#glowViolet)"/>
+  <rect x="2" y="2" width="1196" height="316" rx="18" fill="none" stroke="url(#borderGrad)" stroke-width="2.2"/>
+
+  <!-- Left Iconic Prismatic Neon Gemini Four-Pointed Star Emblem -->
+  <g transform="translate(168, 160)">
+    <!-- Precision orbital ring & cardinal ticks -->
+    <circle cx="0" cy="0" r="102" fill="none" stroke="#56D8FF" stroke-opacity="0.28" stroke-width="1.2"/>
+    <circle cx="0" cy="0" r="84" fill="none" stroke="#C84BFF" stroke-opacity="0.22" stroke-width="1" stroke-dasharray="6 6"/>
+    <line x1="0" y1="-110" x2="0" y2="-94" stroke="#00F0FF" stroke-width="2" stroke-opacity="0.85"/>
+    <line x1="0" y1="94" x2="0" y2="110" stroke="#C84BFF" stroke-width="2" stroke-opacity="0.85"/>
+    <line x1="-110" y1="0" x2="-94" y2="0" stroke="#00F0FF" stroke-width="2" stroke-opacity="0.85"/>
+    <line x1="94" y1="0" x2="110" y2="0" stroke="#C84BFF" stroke-width="2" stroke-opacity="0.85"/>
+
+    <!-- Prismatic four-pointed star with soft neon bloom -->
+    <path d="M 0,-78 C 12,-28 28,-12 78,0 C 28,12 12,28 0,78 C -12,28 -28,12 -78,0 C -28,-12 -12,-28 0,-78 Z"
+          fill="url(#starGrad)" filter="url(#neonBloom)" stroke="#E6FAFF" stroke-width="1.5"/>
+    <!-- Subtle inner crystal facets -->
+    <path d="M 0,-78 C 12,-28 28,-12 78,0 L 0,0 Z" fill="#00F0FF" fill-opacity="0.30"/>
+    <path d="M 0,78 C -12,28 -28,12 -78,0 L 0,0 Z" fill="#C84BFF" fill-opacity="0.30"/>
+    <!-- Incandescent white-cyan core star -->
+    <path d="M 0,-36 C 6,-13 13,-6 36,0 C 13,6 6,13 0,36 C -6,13 -13,6 -36,0 C -13,-6 -6,-13 0,-36 Z"
+          fill="#F8FDFF" fill-opacity="0.96"/>
+  </g>
+
+  <!-- Right Title & Micro-Badges -->
+  <g transform="translate(316, 0)">
+    <text x="0" y="74" font-family="DejaVu Sans, Noto Sans CJK SC, sans-serif" font-size="14" font-weight="700" fill="#00F0FF" letter-spacing="2.8">GEMINI NEON  ·  SUZHOU ZHOUZHUANG BAIXIAN LAKE  ·  白蚬湖</text>
+    <text x="0" y="138" font-family="DejaVu Sans, sans-serif" font-size="56" font-weight="800" fill="url(#titleGrad)" letter-spacing="1.5">ByteShell</text>
+    <line x1="328" y1="98" x2="328" y2="140" stroke="#4D78B4" stroke-width="2" stroke-opacity="0.75"/>
+    <text x="346" y="132" font-family="DejaVu Sans Mono, monospace" font-size="22" font-weight="700" fill="#FFD430">CoreKernel-O2 v1.2</text>
+
+    <text x="0" y="178" font-family="DejaVu Sans, Noto Sans CJK SC, sans-serif" font-size="18" font-weight="500" fill="#D4E4F8">Byte-Sized White-Shell (白蚬) · 32-bit 2-Wide Out-of-Order RISC-V Linux CPU on SKY130A 130 nm</text>
+    <line x1="0" y1="202" x2="846" y2="202" stroke="#3B6298" stroke-width="1" stroke-opacity="0.7"/>
+
+    <!-- KPI Pill Row (perfectly centered text in every pill!) -->
+    <g transform="translate(0, 224)" font-family="DejaVu Sans Mono, monospace" font-size="13" font-weight="700" text-anchor="middle">
+      <rect x="0" y="0" width="194" height="36" rx="7" fill="#00F0FF" fill-opacity="0.14" stroke="#00F0FF" stroke-opacity="0.75" stroke-width="1.2"/>
+      <text x="97" y="23" fill="#E8FCFF">156.9 MHz Post-GRT</text>
+
+      <rect x="208" y="0" width="194" height="36" rx="7" fill="#00FFA3" fill-opacity="0.14" stroke="#00FFA3" stroke-opacity="0.75" stroke-width="1.2"/>
+      <text x="305" y="23" fill="#E8FFF5">0.95s Linux 5.0 / #</text>
+
+      <rect x="416" y="0" width="210" height="36" rx="7" fill="#C84BFF" fill-opacity="0.14" stroke="#C84BFF" stroke-opacity="0.75" stroke-width="1.2"/>
+      <text x="521" y="23" fill="#F8E8FF">94.3% TAGE · 2.79x TLB</text>
+
+      <rect x="640" y="0" width="206" height="36" rx="7" fill="#FFD430" fill-opacity="0.14" stroke="#FFD430" stroke-opacity="0.75" stroke-width="1.2"/>
+      <text x="743" y="23" fill="#FFF9E0">245k Cells · 5 Overflow</text>
+    </g>
+
+    <text x="0" y="288" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#8BA8CE">RV32IMAC_Zicsr_Zifencei · M/S/U + Sv32 · 3250×2950 µm (9.59 mm²) · 8× OpenRAM · 8M Lockstep RVFI 0 Err · MIT</text>
+  </g>
+</svg>

@@ -66,7 +66,11 @@ from ooo_trace_sim import (  # noqa: E402
 WIDTH = 1920
 HEIGHT = 1080
 FPS = 30
-TOTAL_FRAMES = int(round(DURATION_S * FPS))
+INTRO_S = 7.0
+VIDEO_DURATION_S = DURATION_S + INTRO_S  # 139.0 s (7.0s Gemini Neon Star Intro + 132.0s Showcase)
+BODY_FRAMES = int(round(DURATION_S * FPS))
+INTRO_FRAMES = int(round(INTRO_S * FPS))
+TOTAL_FRAMES = BODY_FRAMES + INTRO_FRAMES
 
 DIE_W = 3250.0
 DIE_H = 2950.0
@@ -140,6 +144,7 @@ def load_fonts() -> Dict[str, ImageFont.FreeTypeFont]:
             return ImageFont.truetype(p, sz)
 
     return {
+        "hero_xl": _f(cjk_b, 48),
         "hero": _f(cjk_b, 36),
         "h1": _f(cjk_b, 26),
         "h2": _f(cjk_b, 20),
@@ -147,11 +152,116 @@ def load_fonts() -> Dict[str, ImageFont.FreeTypeFont]:
         "body": _f(cjk_m, 15),
         "small": _f(cjk_m, 14),
         "tiny": _f(cjk_m, 12),
+        "cjk_18": _f(cjk_b, 18),
+        "cjk_14": _f(cjk_b, 14),
+        "cjk_12": _f(cjk_m, 12),
+        "cjk_11": _f(cjk_m, 11),
         "mono_lg": _f(mono_b, 18, 0),
         "mono": _f(mono_b, 14, 0),
         "mono_sm": _f(mono_r, 12, 0),
         "mono_xs": _f(mono_r, 11, 0),
     }
+
+
+_MONO_TO_CJK = {
+    "mono_lg": "cjk_18",
+    "mono": "cjk_14",
+    "mono_sm": "cjk_12",
+    "mono_xs": "cjk_11",
+}
+
+
+def pick_font(text: str, key: str, fonts: Dict[str, ImageFont.FreeTypeFont]) -> ImageFont.FreeTypeFont:
+    """Guarantee ZERO tofu boxes: route any string with non-ASCII chars away from DejaVuSansMono to matching NotoSansCJK."""
+    if key in _MONO_TO_CJK and any(ord(c) > 127 for c in text):
+        return fonts[_MONO_TO_CJK[key]]
+    return fonts[key]
+
+
+def gemini_star_polygon(cx: float, cy: float, rx: float, ry: float, n: int = 64, power: float = 2.65, rot: float = 0.0) -> List[Tuple[float, float]]:
+    """Exact sleek concave four-pointed Gemini star (superellipse astroid)."""
+    cr, sr = math.cos(rot), math.sin(rot)
+    pts: List[Tuple[float, float]] = []
+    for i in range(n):
+        th = 2.0 * math.pi * i / float(n)
+        ct, st = math.cos(th), math.sin(th)
+        lx = rx * math.copysign(abs(ct) ** power, ct)
+        ly = ry * math.copysign(abs(st) ** power, st)
+        pts.append((cx + lx * cr - ly * sr, cy + lx * sr + ly * cr))
+    return pts
+
+
+def draw_gemini_star_neon(
+    img: Image.Image,
+    cx: float,
+    cy: float,
+    radius: float,
+    shimmer: float = 0.0,
+    alpha: float = 1.0,
+    show_orbit: bool = True,
+) -> Image.Image:
+    """Draw a sleek, luminous prismatic electric-neon Gemini four-pointed star with soft outer bloom."""
+    if radius < 2.0 or alpha <= 0.01:
+        return img
+    # Render glow bloom cleanly onto a local bounding patch for fast high-quality Gaussian blur!
+    pad = int(radius * 1.9 + 24)
+    bx0, by0 = max(0, int(cx - pad)), max(0, int(cy - pad))
+    bx1, by1 = min(WIDTH, int(cx + pad)), min(HEIGHT, int(cy + pad))
+    if bx1 <= bx0 + 4 or by1 <= by0 + 4:
+        return img
+    pw, ph = bx1 - bx0, by1 - by0
+    lcx, lcy = cx - bx0, cy - by0
+
+    glow = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow, "RGBA")
+    # Prismatic outer neon aura (cyan top-left, cobalt right, violet-magenta bottom-left)
+    r_aura = radius * 1.32
+    gd.ellipse((lcx - r_aura * 1.05, lcy - r_aura * 1.05, lcx + r_aura * 0.72, lcy + r_aura * 0.72), fill=(0, 240, 255, int(68 * alpha)))
+    gd.ellipse((lcx - r_aura * 0.72, lcy - r_aura * 0.72, lcx + r_aura * 1.05, lcy + r_aura * 1.05), fill=(168, 85, 247, int(68 * alpha)))
+    gd.ellipse((lcx - r_aura * 0.85, lcy - r_aura * 0.55, lcx + r_aura * 0.95, lcy + r_aura * 0.95), fill=(56, 150, 255, int(52 * alpha)))
+    aura_pts = gemini_star_polygon(lcx, lcy, radius * 1.14, radius * 1.14, n=48, power=2.65)
+    gd.polygon(aura_pts, fill=(0, 240, 255, int(155 * alpha)))
+    blur_r = max(2.5, min(18.0, radius * 0.14))
+    bloom = glow.filter(ImageFilter.GaussianBlur(radius=blur_r))
+
+    patch_rgb = np.asarray(img.crop((bx0, by0, bx1, by1)), dtype=np.int16)
+    bl = np.asarray(bloom, dtype=np.float32)
+    comp = np.clip(patch_rgb + bl[:, :, :3] * (bl[:, :, 3:4] / 255.0) * 1.25, 0, 255).astype(np.uint8)
+    img.paste(Image.fromarray(comp, mode="RGB"), (bx0, by0))
+
+    draw = ImageDraw.Draw(img, "RGBA")
+    # Crisp precision orbital hairline ring + 4 cardinal micro-ticks (sleek minimalist neon touch!)
+    if show_orbit and radius > 26.0:
+        ro = radius * 1.34
+        draw.ellipse((cx - ro, cy - ro, cx + ro, cy + ro), outline=(120, 224, 255, int(92 * alpha)), width=1)
+        for ang in (0.0, math.pi * 0.5, math.pi, math.pi * 1.5):
+            ax = ang + shimmer * 0.18
+            draw.line([(cx + math.cos(ax) * (ro - 6), cy + math.sin(ax) * (ro - 6)),
+                       (cx + math.cos(ax) * (ro + 6), cy + math.sin(ax) * (ro + 6))],
+                      fill=(0, 240, 255, int(185 * alpha)), width=2)
+
+    # 4 Prismatic crystal-faceted quadrants of the Gemini four-pointed star!
+    pts_full = gemini_star_polygon(cx, cy, radius, radius, n=64, power=2.65)
+    q_cols = [
+        (0, 240, 255),     # Q0 (BR -> electric cyan)
+        (178, 92, 255),    # Q1 (BL -> electric violet)
+        (56, 178, 255),    # Q2 (TL -> luminous azure)
+        (96, 224, 255),    # Q3 (TR -> bright ice-cyan)
+    ]
+    shift = 0.5 + 0.5 * math.sin(shimmer * 2.2)
+    for qi in range(4):
+        i0 = qi * 16
+        i1 = (qi + 1) * 16
+        seg = [(cx, cy)] + pts_full[i0:i1 + 1] if i1 < len(pts_full) else [(cx, cy)] + pts_full[i0:] + [pts_full[0]]
+        c_base = q_cols[qi]
+        c_next = q_cols[(qi + 1) % 4]
+        qc = lerp_rgb(c_base, c_next, shift * 0.35)
+        draw.polygon(seg, fill=(*qc, int(238 * alpha)))
+    # Crisp luminous neon outline + incandescent white-cyan inner core star
+    draw.line(pts_full + [pts_full[0]], fill=(235, 252, 255, int(245 * alpha)), width=max(1, int(radius * 0.02)))
+    pts_core = gemini_star_polygon(cx, cy, radius * 0.48, radius * 0.48, n=48, power=2.55)
+    draw.polygon(pts_core, fill=(248, 253, 255, int(245 * alpha)))
+    return img
 
 
 def smoothstep(x: float) -> float:
@@ -206,7 +316,7 @@ def neon_rrect(draw: ImageDraw.ImageDraw, box: Tuple[float, float, float, float]
 
 def wrap_text_cjk(text: str, font: ImageFont.FreeTypeFont, max_w: int) -> List[str]:
     """Wrap mixed CJK/ASCII text cleanly by pixel width without splitting ASCII words/numbers."""
-    tokens = re.findall(r"[A-Za-z0-9_.\-+%/×→✓✗·$]+|\s+|.", text)
+    tokens = re.findall(r"[A-Za-z0-9_.\-+%/×→←✓·◆$]+|\s+|.", text)
     lines: List[str] = []
     cur = ""
     for tok in tokens:
@@ -368,7 +478,7 @@ def draw_l2a_bpu_fetch_stage(
         p_col = (0, 210, 255)
         rrect(cd, (0.12 * iw, 0.22 * ih, 0.22 * iw, 0.34 * ih), r=6, fill=(0, 220, 255, 48), outline=(0, 175, 235, 255), width=3)
         u = min(1.0, step_f / 3.5)
-        draw_polyline_token(cd, [_pt(0.08, 0.30), _pt(0.17, 0.28), _pt(0.45, 0.34)], u, (0, 195, 245), "PC→S1 uBTB", fonts["mono_xs"])
+        draw_polyline_token(cd, [_pt(0.08, 0.30), _pt(0.17, 0.28), _pt(0.45, 0.34)], u, (0, 195, 245), "PC→S1 uBTB", pick_font("PC→S1 uBTB", "mono_xs", fonts))
     elif step_f < 6.8:
         phase_txt = "步骤 2/3 · S2 4×1KB TAGE-SC-L 1 拍覆写修正目标 → 锁存入 16-FTQ"
         p_col = (0, 230, 155)
@@ -376,7 +486,7 @@ def draw_l2a_bpu_fetch_stage(
         rrect(cd, (0.23 * iw, 0.42 * ih, 0.34 * iw, 0.51 * ih), r=6, fill=(0, 220, 145, 48), outline=(0, 175, 115, 255), width=3)
         rrect(cd, (0.49 * iw, 0.31 * ih, 0.57 * iw, 0.48 * ih), r=6, fill=(0, 210, 255, 48), outline=(0, 165, 235, 255), width=3)
         u = min(1.0, (step_f - 3.5) / 3.3)
-        draw_polyline_token(cd, [_pt(0.18, 0.78), _pt(0.28, 0.46), _pt(0.46, 0.38), _pt(0.53, 0.38)], u, (0, 195, 125), "S2 TAGE 覆写→FTQ", fonts["mono_xs"])
+        draw_polyline_token(cd, [_pt(0.18, 0.78), _pt(0.28, 0.46), _pt(0.46, 0.38), _pt(0.53, 0.38)], u, (0, 195, 125), "S2 TAGE 覆写→FTQ", fonts["cjk_12"])
     else:
         phase_txt = "步骤 3/3 · FTQ 查 4KB VIPT L1 I$ → Tag HIT ✓ → 从 SRAM 提出 64b [I20|I21] 至 IBuf！"
         p_col = (56, 170, 255)
@@ -386,12 +496,12 @@ def draw_l2a_bpu_fetch_stage(
         rrect(cd, (0.915 * iw, 0.44 * ih, 0.98 * iw, 0.54 * ih), r=6, fill=(0, 210, 255, 55), outline=(0, 165, 235, 255), width=3)
         u = min(1.0, (step_f - 6.8) / 3.2)
         if u < 0.45:
-            draw_polyline_token(cd, [_pt(0.54, 0.38), _pt(0.65, 0.38), _pt(0.65, 0.56)], u / 0.45, (0, 175, 245), "VA→L1 I$ 查表", fonts["mono_xs"])
+            draw_polyline_token(cd, [_pt(0.54, 0.38), _pt(0.65, 0.38), _pt(0.65, 0.56)], u / 0.45, (0, 175, 245), "VA→L1 I$ 查表", fonts["cjk_12"])
         else:
             u2 = (u - 0.45) / 0.55
-            draw_polyline_token(cd, [_pt(0.66, 0.56), _pt(0.76, 0.56), _pt(0.81, 0.49), _pt(0.87, 0.49), _pt(0.95, 0.49)], u2, (245, 130, 0), "提取 64b [I20|I21]!", fonts["mono_xs"])
+            draw_polyline_token(cd, [_pt(0.66, 0.56), _pt(0.76, 0.56), _pt(0.81, 0.49), _pt(0.87, 0.49), _pt(0.95, 0.49)], u2, (245, 130, 0), "提取 64b [I20|I21]!", fonts["cjk_12"])
             rrect(cd, (0.72 * iw, 0.25 * ih, 0.79 * iw, 0.31 * ih), r=4, fill=(0, 170, 105, 240))
-            cd.text((0.728 * iw, 0.262 * ih), "HIT ✓", font=fonts["mono_xs"], fill=(255, 255, 255, 255))
+            cd.text((0.728 * iw, 0.262 * ih), "HIT ✓", font=fonts["cjk_11"], fill=(255, 255, 255, 255))
 
     ov.paste(card, (ix0, iy0))
     od = ImageDraw.Draw(ov, "RGBA")
@@ -448,13 +558,13 @@ def draw_l2b_rename_stage(
 
     if step_f < 4.5:
         u = min(1.0, step_f / 4.5)
-        draw_polyline_token(cd, [_pt(0.06, 0.34), _pt(0.15, 0.26)], u, (235, 50, 95), "两条同写 a1 (WAW!)", fonts["mono_xs"])
+        draw_polyline_token(cd, [_pt(0.06, 0.34), _pt(0.15, 0.26)], u, (235, 50, 95), "两条同写 a1 (WAW!)", fonts["cjk_12"])
         phase_txt = "步骤 1/2 · I41 与 I44 同写架构寄存器 a1 → 触发 sRAT 同名写冲突检测"
         p_col = (255, 64, 110)
     else:
         u = min(1.0, (step_f - 4.5) / 5.5)
-        draw_polyline_token(cd, [_pt(0.16, 0.26), _pt(0.22, 0.34), _pt(0.30, 0.26), _pt(0.39, 0.32)], u, (0, 195, 125), "a1 → P33 (IQ_ALU0)", fonts["mono_xs"])
-        draw_polyline_token(cd, [_pt(0.16, 0.48), _pt(0.22, 0.38), _pt(0.30, 0.39), _pt(0.39, 0.42)], u, (0, 165, 235), "a1 → P38 (IQ_ALU1)", fonts["mono_xs"])
+        draw_polyline_token(cd, [_pt(0.16, 0.26), _pt(0.22, 0.34), _pt(0.30, 0.26), _pt(0.39, 0.32)], u, (0, 195, 125), "a1 → P33 (IQ_ALU0)", fonts["cjk_12"])
+        draw_polyline_token(cd, [_pt(0.16, 0.48), _pt(0.22, 0.38), _pt(0.30, 0.39), _pt(0.39, 0.42)], u, (0, 165, 235), "a1 → P38 (IQ_ALU1)", fonts["cjk_12"])
         phase_txt = "步骤 2/2 · FreeList 分配独立物理槽 P33 & P38 → 双轨零阻塞并行冲入 3×8 IQ + 64-PRF！"
         p_col = (0, 255, 163)
 
@@ -684,10 +794,10 @@ def _gaussian_smooth_1d(arr: np.ndarray, sigma_frames: float) -> np.ndarray:
 
 
 class PrecomputedEnvelopes:
-    """Pre-compute smooth temporal envelopes on the 30 fps frame grid (<10 ms) for silky dissolves."""
+    """Pre-compute smooth temporal envelopes on the 132s core body 30 fps frame grid (<10 ms) for silky dissolves."""
 
     def __init__(self, trace: List[CycleRecord], tl: ContinuousClockTimeline) -> None:
-        n = TOTAL_FRAMES
+        n = BODY_FRAMES
         self.somber = np.zeros(n, dtype=np.float32)
         self.use_3d = np.zeros(n, dtype=np.float32)
         self.dom = {k: np.zeros(n, dtype=np.float32) for k in DOM_COL}
@@ -773,20 +883,34 @@ def draw_die_plane(draw: ImageDraw.ImageDraw, cam: IsoCamera, w_um: float, h_um:
 
 
 def draw_logo_3d(draw: ImageDraw.ImageDraw, gdraw: Optional[ImageDraw.ImageDraw], cam: IsoCamera, logo_geom: dict, z_m4: float, z_m5: float, spot: float) -> None:
-    lx0, ly0 = 2640.24, 2264.40
-    for rx0, ry0, rx1, ry1 in logo_geom.get("met4_rects", []):
-        pts = [cam.proj_pt(lx0 + rx0, ly0 + ry0, z_m4), cam.proj_pt(lx0 + rx1, ly0 + ry0, z_m4),
-               cam.proj_pt(lx0 + rx1, ly0 + ry1, z_m4), cam.proj_pt(lx0 + rx0, ly0 + ry1, z_m4)]
-        draw.polygon(pts, fill=(0, 240, 255, int(165 + 90 * spot)))
-    bpts = [cam.proj_pt(lx0, ly0, z_m5), cam.proj_pt(lx0 + 312.0, ly0, z_m5),
-            cam.proj_pt(lx0 + 312.0, ly0 + 299.7, z_m5), cam.proj_pt(lx0, ly0 + 299.7, z_m5)]
-    draw.polygon(bpts, fill=(14, 20, 38, 210), outline=(255, 212, 48, int(175 + 80 * spot)))
-    for rx0, ry0, rx1, ry1 in logo_geom.get("met5_rects", []):
-        pts = [cam.proj_pt(lx0 + rx0, ly0 + ry0, z_m5), cam.proj_pt(lx0 + rx1, ly0 + ry0, z_m5),
-               cam.proj_pt(lx0 + rx1, ly0 + ry1, z_m5), cam.proj_pt(lx0 + rx0, ly0 + ry1, z_m5)]
-        draw.polygon(pts, fill=(255, 218, 56, int(195 + 60 * spot)))
-        if gdraw is not None and spot > 0.55:
-            gdraw.polygon(pts, fill=(255, 212, 48, int(115 * spot)))
+    """Render our radiant Neon Gemini Four-Pointed Star emblem right inside the NE met4/met5 silicon bay!"""
+    lx0, ly0, lw, lh = 2640.24, 2264.40, 312.0, 299.7
+    lcx, lcy = lx0 + lw * 0.5, ly0 + lh * 0.5
+    # met4 cyan neon base halo polygon
+    star_m4_um = gemini_star_polygon(lcx, lcy, lw * 0.40, lh * 0.40, n=40, power=2.65)
+    pts_m4 = [cam.proj_pt(ux, uy, z_m4) for ux, uy in star_m4_um]
+    draw.polygon(pts_m4, fill=(0, 240, 255, int(135 + 100 * spot)))
+
+    # met5 NE bay sleek dark glass base + cyan-violet neon bezel
+    bpts = [cam.proj_pt(lx0, ly0, z_m5), cam.proj_pt(lx0 + lw, ly0, z_m5),
+            cam.proj_pt(lx0 + lw, ly0 + lh, z_m5), cam.proj_pt(lx0, ly0 + lh, z_m5)]
+    draw.polygon(bpts, fill=(14, 22, 44, 228), outline=(0, 240, 255, int(170 + 85 * spot)))
+
+    # met5 prismatic Neon Gemini Four-Pointed Star (4 crystal quadrants + bright white-cyan core)
+    star_m5_um = gemini_star_polygon(lcx, lcy, lw * 0.44, lh * 0.44, n=48, power=2.65)
+    pts_m5 = [cam.proj_pt(ux, uy, z_m5) for ux, uy in star_m5_um]
+    c_pt = cam.proj_pt(lcx, lcy, z_m5)
+    q_cols = [(0, 240, 255), (178, 92, 255), (56, 178, 255), (120, 232, 255)]
+    for qi in range(4):
+        i0, i1 = qi * 12, (qi + 1) * 12
+        seg = [c_pt] + pts_m5[i0:i1 + 1] if i1 < len(pts_m5) else [c_pt] + pts_m5[i0:] + [pts_m5[0]]
+        draw.polygon(seg, fill=(*q_cols[qi], int(195 + 60 * spot)))
+    draw.line(pts_m5 + [pts_m5[0]], fill=(242, 252, 255, int(210 + 45 * spot)), width=1)
+    core_um = gemini_star_polygon(lcx, lcy, lw * 0.21, lh * 0.21, n=32, power=2.55)
+    draw.polygon([cam.proj_pt(ux, uy, z_m5) for ux, uy in core_um], fill=(252, 254, 255, int(225 + 30 * spot)))
+    if gdraw is not None and spot > 0.35:
+        gdraw.polygon(pts_m5, fill=(0, 240, 255, int(115 * spot)))
+        gdraw.polygon(pts_m4, fill=(178, 92, 255, int(85 * spot)))
 
 
 def composite_2d_silicon(
@@ -842,14 +966,20 @@ def composite_2d_silicon(
         y1, y0 = h - 1 - int(my0 * sy), h - 1 - int((my0 + mh) * sy)
         if dom == "logo":
             spot = macro_glow.get("logo", 0.90)
-            draw.rectangle((x0 - 2, y0 - 2, x1 + 2, y1 + 2), outline=(255, 212, 48, 120), width=3)
-            draw.rectangle((x0, y0, x1, y1), fill=(18, 24, 46, 248), outline=(255, 224, 92, int(205 + 50 * spot)), width=2)
-            for rx0, ry0, rx1, ry1 in logo_geom.get("met4_rects", []):
-                draw.rectangle((int((mx0 + rx0) * sx), h - 1 - int((my0 + ry1) * sy),
-                                int((mx0 + rx1) * sx), h - 1 - int((my0 + ry0) * sy)), fill=(0, 240, 255, 248))
-            for rx0, ry0, rx1, ry1 in logo_geom.get("met5_rects", []):
-                draw.rectangle((int((mx0 + rx0) * sx), h - 1 - int((my0 + ry1) * sy),
-                                int((mx0 + rx1) * sx), h - 1 - int((my0 + ry0) * sy)), fill=(255, 218, 56, 255))
+            draw.rectangle((x0 - 2, y0 - 2, x1 + 2, y1 + 2), outline=(0, 240, 255, 130), width=3)
+            draw.rectangle((x0, y0, x1, y1), fill=(14, 22, 44, 248), outline=(120, 232, 255, int(205 + 50 * spot)), width=2)
+            # Prismatic Neon Gemini Four-Pointed Star inside the NE silicon bay!
+            scx, scy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+            srx, sry = (x1 - x0) * 0.42, (y1 - y0) * 0.42
+            s_pts = gemini_star_polygon(scx, scy, srx, sry, n=48, power=2.65)
+            q_cols = [(0, 240, 255), (178, 92, 255), (56, 178, 255), (120, 232, 255)]
+            for qi in range(4):
+                i0, i1 = qi * 12, (qi + 1) * 12
+                seg = [(scx, scy)] + s_pts[i0:i1 + 1] if i1 < len(s_pts) else [(scx, scy)] + s_pts[i0:] + [s_pts[0]]
+                draw.polygon(seg, fill=(*q_cols[qi], 245))
+            draw.line(s_pts + [s_pts[0]], fill=(242, 252, 255, 250), width=1)
+            c_pts = gemini_star_polygon(scx, scy, srx * 0.46, sry * 0.46, n=32, power=2.55)
+            draw.polygon(c_pts, fill=(252, 254, 255, 252))
         else:
             gl = macro_glow.get(dom, 0.45)
             draw.rectangle((x0, y0, x1, y1), fill=(int(24 + mr * (0.22 + 0.48 * gl)), int(34 + mg * (0.22 + 0.48 * gl)), int(62 + mb * (0.22 + 0.48 * gl)), 246),
@@ -940,7 +1070,8 @@ def draw_3d_metal_stack(
             if logo_spot > 0.92:
                 hx, hy = cam.proj_pt(2796.0, 2414.0, z_layers[4])
                 pulse = 0.78 + 0.22 * math.sin(clk_phase * 2.2)
-                gdraw.ellipse((hx - 58, hy - 36, hx + 58, hy + 36), fill=(255, 212, 48, int(92 * pulse)))
+                gdraw.ellipse((hx - 62, hy - 38, hx + 62, hy + 38), fill=(0, 240, 255, int(86 * pulse)))
+                gdraw.ellipse((hx - 36, hy - 22, hx + 36, hy + 22), fill=(178, 92, 255, int(72 * pulse)))
 
         # Smooth liquid traveling signal pulse along fixed physical wires (synced to CLK phase!)
         for seg_arr, (cr, cg, cb), inten in active_by_layer[lyr]:
@@ -1026,6 +1157,105 @@ def draw_clk_scope_widget(
     return clk_pulse
 
 
+def draw_gemini_intro(
+    t: float,
+    bg_np: List[np.ndarray],
+    bk_np: Dict[str, np.ndarray],
+    patch_np: List[np.ndarray],
+    patch_cells: List[Tuple[float, float, float, float, str]],
+    logo_geom: dict,
+    fonts: Dict[str, ImageFont.FreeTypeFont],
+) -> np.ndarray:
+    """0.0 - 7.0s: Sleek Prismatic Neon Gemini Four-Pointed Star Opening -> Arcs & Projects Directly into NE Silicon Bay!"""
+    # Compute exact landing point on the NE corner of the Prologue 3D chip at t_prologue = 0.0!
+    cam_l0 = IsoCamera(az_deg=-38.0, el_deg=27.0, scale=0.200, cx=494.0, cy=680.0)
+    z_m5_0 = 22.0 + 4.0 * 8.0
+    dst_x, dst_y = cam_l0.proj_pt(2796.24, 2414.25, z_m5_0)
+
+    # Background: starts in deep prismatic neon space, smoothly cross-dissolves into Prologue 3D stage over 4.6..6.4s!
+    p_bg = smoothstep((t - 4.6) / 1.8)
+    if p_bg <= 0.01:
+        img = get_neon_canvas(0.0)
+    elif p_bg >= 0.99:
+        img = Image.fromarray(draw_prologue_split(0.0, bg_np, bk_np, patch_np, patch_cells, logo_geom, fonts), mode="RGB")
+    else:
+        im_sp = get_neon_canvas(0.0)
+        im_pr = Image.fromarray(draw_prologue_split(0.0, bg_np, bk_np, patch_np, patch_cells, logo_geom, fonts), mode="RGB")
+        img = Image.blend(im_sp, im_pr, p_bg)
+
+    draw = ImageDraw.Draw(img, "RGBA")
+
+    # Starlight ignition (0.0..2.2s) -> Hero Hold (2.2..4.5s) -> Comet Arc Projection into NE Corner (4.5..6.5s) -> Lock-in Ripple (6.4..7.0s)
+    src_x, src_y = WIDTH * 0.5, HEIGHT * 0.42
+    ctrl_x, ctrl_y = WIDTH * 0.42, HEIGHT * 0.16  # graceful high arc over to left-panel NE corner!
+
+    if t < 4.5:
+        p_ign = smoothstep(t / 1.7)
+        rad = 10.0 + 138.0 * p_ign
+        sx, sy = src_x, src_y
+        star_al = min(1.0, t / 0.45)
+        # Expanding ignition shockwave ring (0.4..2.8s)
+        if 0.35 < t < 3.0:
+            u_r = (t - 0.35) / 2.65
+            rr = 60.0 + 460.0 * smoothstep(u_r)
+            ra = int(155 * (1.0 - u_r) ** 1.6)
+            draw.ellipse((src_x - rr, src_y - rr, src_x + rr, src_y + rr), outline=(0, 240, 255, ra), width=2)
+            rr2 = 30.0 + 340.0 * smoothstep(u_r)
+            draw.ellipse((src_x - rr2, src_y - rr2, src_x + rr2, src_y + rr2), outline=(178, 92, 255, int(ra * 0.75)), width=1)
+        img = draw_gemini_star_neon(img, sx, sy, rad, shimmer=t, alpha=star_al, show_orbit=True)
+        draw = ImageDraw.Draw(img, "RGBA")
+    else:
+        p_arc = smoothstep((t - 4.5) / 1.95)
+        # Quadratic Bezier curve from screen center -> exact 3D NE bay coordinate!
+        om = 1.0 - p_arc
+        sx = om * om * src_x + 2.0 * om * p_arc * ctrl_x + p_arc * p_arc * dst_x
+        sy = om * om * src_y + 2.0 * om * p_arc * ctrl_y + p_arc * p_arc * dst_y
+        rad = lerp(148.0, 24.0, p_arc)
+        # Luminous prismatic comet trail behind the flying star!
+        if p_arc < 0.98:
+            trail_pts = []
+            for k in range(18):
+                uk = max(0.0, p_arc - (17 - k) * 0.022)
+                ok = 1.0 - uk
+                tx = ok * ok * src_x + 2.0 * ok * uk * ctrl_x + uk * uk * dst_x
+                ty = ok * ok * src_y + 2.0 * ok * uk * ctrl_y + uk * uk * dst_y
+                trail_pts.append((tx, ty))
+            for k in range(len(trail_pts) - 1):
+                f_k = (k + 1) / float(len(trail_pts))
+                tc = lerp_rgb((178, 92, 255), (0, 240, 255), f_k)
+                draw.line([trail_pts[k], trail_pts[k + 1]], fill=(*tc, int(210 * (f_k ** 2) * (1.0 - 0.7 * p_arc))), width=max(1, int(8 * f_k)))
+        # Fade flying star smoothly into the permanent embedded NE 3D star right as it touches down!
+        fly_al = 1.0 - smoothstep((t - 6.35) / 0.55)
+        if fly_al > 0.02:
+            img = draw_gemini_star_neon(img, sx, sy, rad, shimmer=t * 1.4, alpha=fly_al, show_orbit=(p_arc < 0.45))
+            draw = ImageDraw.Draw(img, "RGBA")
+        # Touchdown NE lock-in ripple (6.30..7.00s)!
+        if t >= 6.30:
+            u_l = min(1.0, (t - 6.30) / 0.70)
+            rl = 14.0 + 108.0 * smoothstep(u_l)
+            al_l = int(220 * (1.0 - u_l) ** 1.4)
+            draw.ellipse((dst_x - rl, dst_y - rl * 0.65, dst_x + rl, dst_y + rl * 0.65), outline=(0, 240, 255, al_l), width=3)
+            draw.ellipse((dst_x - rl * 0.65, dst_y - rl * 0.42, dst_x + rl * 0.65, dst_y + rl * 0.42), outline=(255, 224, 72, int(al_l * 0.85)), width=2)
+
+    # Sleek minimalist title lockup (fades in 1.5..2.4s, fades cleanly out 4.2..5.0s)
+    t_al = smoothstep((t - 1.5) / 0.85) * (1.0 - smoothstep((t - 4.2) / 0.75))
+    if t_al > 0.02:
+        t1 = "GEMINI  ×  COREKERNEL-O2"
+        t2 = "SKY130A 130 nm  ·  2-Wide Out-of-Order RISC-V Linux Processor"
+        t3 = "从四芒星霓虹启幕 · 深入 245,925 真实标准单元与五层金属硅片"
+        w1 = fonts["hero_xl"].getsize(t1)[0]
+        w2 = fonts["mono_lg"].getsize(t2)[0]
+        w3 = fonts["h3"].getsize(t3)[0]
+        # Subtle glow shadow behind main title
+        draw.text((WIDTH * 0.5 - w1 * 0.5, 650), t1, font=fonts["hero_xl"], fill=(0, 240, 255, int(90 * t_al)))
+        draw.text((WIDTH * 0.5 - w1 * 0.5, 648), t1, font=fonts["hero_xl"], fill=(252, 254, 255, int(255 * t_al)))
+        draw.line([(WIDTH * 0.5 - 220, 718), (WIDTH * 0.5 + 220, 718)], fill=(0, 240, 255, int(175 * t_al)), width=2)
+        draw.text((WIDTH * 0.5 - w2 * 0.5, 736), t2, font=fonts["mono_lg"], fill=(165, 232, 255, int(245 * t_al)))
+        draw.text((WIDTH * 0.5 - w3 * 0.5, 778), t3, font=fonts["h3"], fill=(208, 224, 245, int(225 * t_al)))
+
+    return np.asarray(img, dtype=np.uint8)
+
+
 def draw_prologue_split(
     t: float,
     bg_np: List[np.ndarray],
@@ -1035,7 +1265,7 @@ def draw_prologue_split(
     logo_geom: dict,
     fonts: Dict[str, ImageFont.FreeTypeFont],
 ) -> np.ndarray:
-    """0.0 - 10.0s: Split-screen 3D 5-metal-layer exploded full chip + 180x180 um real 3D cell/metal patch."""
+    """0.0 - 10.0s (body time): Split-screen 3D 5-metal-layer exploded full chip + 180x180 um real 3D cell/metal patch."""
     img = get_neon_canvas(0.0)
     draw = ImageDraw.Draw(img, "RGBA")
     p_exp = smoothstep((t - 0.4) / 4.8)
@@ -1045,7 +1275,7 @@ def draw_prologue_split(
     neon_rrect(draw, (976, 128, 1882, 932), r=10, fill=(18, 30, 56, 205), glow_rgb=(217, 70, 239), intensity=0.85)
 
     draw.text((42, 30), "CoreKernel-O2 · SKY130A 130nm 三维真硅片版图", font=fonts["hero"], fill=(252, 254, 255, 255))
-    draw.text((42, 78), "core_cpu_asic_top  /  3250 × 2950 µm (9.59 mm²)  /  245,925 StdCells + 8× OpenRAM + DRC=0 met5 Logo", font=fonts["mono_sm"], fill=(165, 232, 255, 248))
+    draw.text((42, 78), "core_cpu_asic_top  /  3250 × 2950 µm (9.59 mm²)  /  245,925 StdCells · 8× OpenRAM · 5-Layer Metal", font=fonts["mono_sm"], fill=(165, 232, 255, 248))
     neon_rrect(draw, (1554, 34, 1880, 76), r=6, fill=(38, 30, 18, 210), glow_rgb=(255, 212, 48), intensity=0.9)
     draw.text((1574, 44), "SKY130 HS 12T · v1.2", font=fonts["mono_lg"], fill=(255, 224, 92, 255))
 
@@ -1222,7 +1452,7 @@ def draw_dashboard_widget(
     for ci, (k, v, vc) in enumerate(cols):
         cx = x0 + 16 + ci * cw
         draw.text((cx, my), k, font=fonts["tiny"], fill=(186, 202, 224, 245))
-        draw.text((cx, my + 17), v, font=fonts["mono"], fill=vc)
+        draw.text((cx, my + 17), v, font=pick_font(v, "mono", fonts), fill=vc)
 
 
 def draw_synced_logic_mini(
@@ -1304,7 +1534,7 @@ def draw_act1_dropin(
     draw = ImageDraw.Draw(img, "RGBA")
 
     draw.text((42, 24), "COREKERNEL-O2", font=fonts["h2"], fill=(252, 254, 255, 255))
-    draw.text((42, 52), "SKY130A 130nm · 明色无布线架构图 → 真硅片版图 1:1 映射", font=fonts["mono_xs"], fill=(165, 232, 255, 245))
+    draw.text((42, 52), "SKY130A 130nm · 明色无布线架构图 → 真硅片版图 1:1 映射", font=fonts["cjk_12"], fill=(165, 232, 255, 245))
 
     _, _, cp_now, _, f_disp = tl.query(t)
     clk_pulse = draw_clk_scope_widget(draw, 370, 18, 1110, 74, t, tl, 0, f_disp, 0.0, fonts)
@@ -1505,7 +1735,7 @@ def _render_seg234_core(
     # Smooth sub-cycle pill dissolve (active in slow-mo & Mode A where f_vis < 7 Hz!)
     dissolve_t = smoothstep(min(1.0, phi_frac / 0.36)) if (f_vis < 7.0 and cyc > 0) else 1.0
 
-    fi_c = min(TOTAL_FRAMES - 1, max(0, fi))
+    fi_c = min(BODY_FRAMES - 1, max(0, fi))
     somber = float(env.somber[fi_c])
     use_3d_alpha = float(env.use_3d[fi_c])
     dom_smooth = {k: float(env.dom[k][fi_c]) for k in DOM_COL}
@@ -1532,7 +1762,7 @@ def _render_seg234_core(
             "iq_alu0": (0.85, "gold"), "dcache_lsu": (0.85, "violet"), "rob_commit": (0.85, "gold"), "clk_tree": (0.55, "toggle"),
         }
         if is_epilogue:
-            callouts = [("iq_alu0", "ANTIGRAVITY · DRC=0", (255, 212, 48))]
+            callouts = [("iq_alu0", "GEMINI · NEON", (0, 240, 255))]
         elif t < 115.5:
             callouts = []
         elif t < 120.5:
@@ -1577,7 +1807,7 @@ def _render_seg234_core(
         )
         d3 = ImageDraw.Draw(out, "RGBA")
         for ci, (cbk, clbl, (cr, cg, cb)) in enumerate(callouts):
-            if cbk == "iq_alu0" and "ANTIGRAVITY" in clbl:
+            if cbk == "iq_alu0" and "GEMINI" in clbl:
                 px, py = cam.proj_pt(2796.0, 2414.0, z_layers[4])
             elif cbk in centroids:
                 cx_u, cy_u, clyr = centroids[cbk]
@@ -1592,7 +1822,7 @@ def _render_seg234_core(
             d3.line([(px, py), (tx, ty + 14), (tx + (155 if dx > 0 else -12), ty + 14)], fill=(226, 232, 240, 220), width=1)
             bx0 = tx if dx > 0 else tx - 186
             rrect(d3, (bx0, ty - 14, bx0 + 192, ty + 14), r=4, fill=(13, 21, 38, 240), outline=(cr, cg, cb, 240), width=1)
-            d3.text((bx0 + 8, ty - 8), clbl, font=fonts["mono"], fill=(252, 254, 255, 255))
+            d3.text((bx0 + 8, ty - 8), clbl, font=pick_font(clbl, "mono", fonts), fill=(252, 254, 255, 255))
         return out
 
     if use_3d_alpha <= 0.02:
@@ -1647,7 +1877,7 @@ def _render_seg234_core(
         draw.line([(px0 + 22, py0 + 132), (px1 - 22, py0 + 132)], fill=(66, 94, 136, 220), width=1)
         rows = [
             ("工艺与面积", "SKY130A 130nm · 12T HS · 3250×2950 µm (9.59 mm²)"),
-            ("硬件规模",   "245,925 StdCells + 8× OpenRAM + 1× DRC=0 met5 Logo"),
+            ("硬件规模",   "245,925 StdCells · 8× OpenRAM 硬宏 · 246,478 绕线"),
             ("Post-Synth", "TT 188.5 MHz · SS 107.1 MHz · FF 288.6 MHz"),
             ("Post-CTS",   "TT 160.1 MHz · SS 93.4 MHz · FF 240.3 MHz (Hold MET)"),
             ("Post-GRT",   "TT 156.9 MHz · SS 92.1 MHz · FF 234.8 MHz (5 溢出)"),
@@ -1659,9 +1889,9 @@ def _render_seg234_core(
             rrect(draw, (px0 + 22, ry, px1 - 22, ry + 62), r=7, fill=(17, 27, 48, 242), outline=(64, 92, 134, 210), width=1)
             draw.text((px0 + 36, ry + 8), rk, font=fonts["tiny"], fill=(186, 202, 224, 245))
             draw.text((px0 + 36, ry + 28), rv, font=fonts["body"], fill=(255, 224, 72, 255) if i in (4, 6) else (248, 250, 252, 255))
-        neon_rrect(draw, (px0 + 22, py1 - 110, px1 - 22, py1 - 22), r=8, fill=(38, 32, 18, 240), glow_rgb=(255, 212, 48), intensity=0.95)
-        draw.text((px0 + 40, py1 - 92), "ANTIGRAVITY × COREKERNEL-O2", font=fonts["h2"], fill=(255, 224, 72, 255))
-        draw.text((px0 + 40, py1 - 54), "右上角 312×300 µm 金色 met5 硬宏已通过 Magic drc(full)=0，兼作 CK-013 时钟宏预留槽", font=fonts["small"], fill=(236, 242, 250, 250))
+        neon_rrect(draw, (px0 + 22, py1 - 110, px1 - 22, py1 - 22), r=8, fill=(16, 28, 52, 240), glow_rgb=(0, 240, 255), intensity=0.95)
+        draw.text((px0 + 40, py1 - 92), "GEMINI × COREKERNEL-O2", font=fonts["h2"], fill=(0, 240, 255, 255))
+        draw.text((px0 + 40, py1 - 54), "130 nm 自主乱序微架构全流程探索 · 硅片右上角嵌刻四芒星霓虹徽记", font=fonts["small"], fill=(236, 242, 250, 250))
     else:
         # Top synced mini logic diagram (y: 122..300) with live CLK-driven instruction tokens!
         draw_synced_logic_mini(
@@ -1714,7 +1944,7 @@ def _render_seg234_core(
                     "/ # _   [55.9M insns · 0.95 s 实机]",
                 ]):
                     lcol = (0, 255, 163, 255) if "busybear" in ltxt else (240, 246, 255, 255)
-                    draw.text((px0 + 36, py0 + 374 + li * 48), ltxt, font=fonts["mono_lg"], fill=lcol)
+                    draw.text((px0 + 36, py0 + 374 + li * 48), ltxt, font=pick_font(ltxt, "mono_lg", fonts), fill=lcol)
                 dash_y0 = py0 + 618
                 ts_l = "1.0 s"
                 ipc_b = [1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 2, 1, 1, 2, 1, 2, 1, 2, 1, 2]
@@ -1751,8 +1981,8 @@ def _render_seg234_core(
                 busy = tok_show != "—"
                 rrect(draw, (sx, py_s, sx + sw, py_s + 40), r=5,
                       fill=(*col_eff, 68 if busy else 22), outline=(*col_eff, 235 if busy else 100), width=2 if (changed and dissolve_t < 0.6) else 1)
-                draw.text((sx + 6, py_s + 4), st_nm, font=fonts["mono_xs"], fill=(196, 214, 236, 235))
-                draw.text((sx + 6, py_s + 20), tok_show, font=fonts["mono_xs"], fill=(252, 254, 255, max(40, txt_al)) if busy else (110, 130, 158, 190))
+                draw.text((sx + 6, py_s + 4), st_nm, font=pick_font(st_nm, "mono_xs", fonts), fill=(196, 214, 236, 235))
+                draw.text((sx + 6, py_s + 20), tok_show, font=pick_font(tok_show, "mono_xs", fonts), fill=(252, 254, 255, max(40, txt_al)) if busy else (110, 130, 158, 190))
 
             # --- 6-Instruction Window with Smooth Sub-Cycle Cross-Dissolve ---
             cy = py_s + 48
@@ -1784,7 +2014,7 @@ def _render_seg234_core(
                 rl_show = rl_p if (chg and dissolve_t < 0.45) else rl_c
                 rx = px0 + 108 + i * 102
                 rrect(draw, (rx, ry_rob, rx + 94, ry_rob + 27), r=4, fill=(*rc_eff, 72), outline=(*rc_eff, 230), width=1)
-                draw.text((rx + 7, ry_rob + 6), f"[{i}] {rl_show}", font=fonts["mono_sm"], fill=(252, 254, 255, 255))
+                draw.text((rx + 7, ry_rob + 6), f"[{i}] {rl_show}", font=pick_font(rl_show, "mono_sm", fonts), fill=(252, 254, 255, 255))
 
             # --- Continuously Scrolling Real-Trace Telemetry Dashboard ---
             dash_y0 = ry_rob + 34
@@ -1825,35 +2055,41 @@ def draw_main_frame(
     env: PrecomputedEnvelopes,
     fonts: Dict[str, ImageFont.FreeTypeFont],
 ) -> np.ndarray:
-    """Master frame renderer with 1.0s optical cross-dissolves at EVERY segment boundary (zero hard cuts!)."""
-    if t <= 9.5:
-        return draw_prologue_split(t, bg_np, bk_np, patch_np, patch_cells, logo_geom, fonts)
-    if t < 10.5:
-        a = smoothstep((t - 9.5) / 1.0)
-        f0 = draw_prologue_split(t, bg_np, bk_np, patch_np, patch_cells, logo_geom, fonts).astype(np.float32)
-        f1 = draw_act1_dropin(t, dom_grids, logo_geom, svgs, tl, fonts).astype(np.float32)
+    """Master frame renderer: 0-7s Gemini Neon Four-Pointed Star Intro + 7-139s 4-Segment Showcase (zero hard cuts!)."""
+    if t < INTRO_S:
+        return draw_gemini_intro(t, bg_np, bk_np, patch_np, patch_cells, logo_geom, fonts)
+
+    tb = t - INTRO_S
+    fib = max(0, fi - INTRO_FRAMES)
+
+    if tb <= 9.5:
+        return draw_prologue_split(tb, bg_np, bk_np, patch_np, patch_cells, logo_geom, fonts)
+    if tb < 10.5:
+        a = smoothstep((tb - 9.5) / 1.0)
+        f0 = draw_prologue_split(tb, bg_np, bk_np, patch_np, patch_cells, logo_geom, fonts).astype(np.float32)
+        f1 = draw_act1_dropin(tb, dom_grids, logo_geom, svgs, tl, fonts).astype(np.float32)
         return np.clip(f0 * (1.0 - a) + f1 * a, 0, 255).astype(np.uint8)
 
-    if t <= 23.5:
-        return draw_act1_dropin(t, dom_grids, logo_geom, svgs, tl, fonts)
-    if t < 24.5:
-        a = smoothstep((t - 23.5) / 1.0)
-        f0 = draw_act1_dropin(t, dom_grids, logo_geom, svgs, tl, fonts).astype(np.float32)
-        f1 = _render_seg234_core(t, fi, bk_np, bg_np, centroids, dom_grids, logo_geom, svgs, trace, tl, env, fonts).astype(np.float32)
+    if tb <= 23.5:
+        return draw_act1_dropin(tb, dom_grids, logo_geom, svgs, tl, fonts)
+    if tb < 24.5:
+        a = smoothstep((tb - 23.5) / 1.0)
+        f0 = draw_act1_dropin(tb, dom_grids, logo_geom, svgs, tl, fonts).astype(np.float32)
+        f1 = _render_seg234_core(tb, fib, bk_np, bg_np, centroids, dom_grids, logo_geom, svgs, trace, tl, env, fonts).astype(np.float32)
         return np.clip(f0 * (1.0 - a) + f1 * a, 0, 255).astype(np.uint8)
 
-    if 110.05 < t < 110.95:
-        a = smoothstep((t - 110.05) / 0.90)
-        f0 = _render_seg234_core(110.0, fi, bk_np, bg_np, centroids, dom_grids, logo_geom, svgs, trace, tl, env, fonts).astype(np.float32)
-        f1 = _render_seg234_core(111.0, fi, bk_np, bg_np, centroids, dom_grids, logo_geom, svgs, trace, tl, env, fonts).astype(np.float32)
+    if 110.05 < tb < 110.95:
+        a = smoothstep((tb - 110.05) / 0.90)
+        f0 = _render_seg234_core(110.0, fib, bk_np, bg_np, centroids, dom_grids, logo_geom, svgs, trace, tl, env, fonts).astype(np.float32)
+        f1 = _render_seg234_core(111.0, fib, bk_np, bg_np, centroids, dom_grids, logo_geom, svgs, trace, tl, env, fonts).astype(np.float32)
         return np.clip(f0 * (1.0 - a) + f1 * a, 0, 255).astype(np.uint8)
-    if 124.55 < t < 125.45:
-        a = smoothstep((t - 124.55) / 0.90)
-        f0 = _render_seg234_core(124.5, fi, bk_np, bg_np, centroids, dom_grids, logo_geom, svgs, trace, tl, env, fonts).astype(np.float32)
-        f1 = _render_seg234_core(125.5, fi, bk_np, bg_np, centroids, dom_grids, logo_geom, svgs, trace, tl, env, fonts).astype(np.float32)
+    if 124.55 < tb < 125.45:
+        a = smoothstep((tb - 124.55) / 0.90)
+        f0 = _render_seg234_core(124.5, fib, bk_np, bg_np, centroids, dom_grids, logo_geom, svgs, trace, tl, env, fonts).astype(np.float32)
+        f1 = _render_seg234_core(125.5, fib, bk_np, bg_np, centroids, dom_grids, logo_geom, svgs, trace, tl, env, fonts).astype(np.float32)
         return np.clip(f0 * (1.0 - a) + f1 * a, 0, 255).astype(np.uint8)
 
-    return _render_seg234_core(t, fi, bk_np, bg_np, centroids, dom_grids, logo_geom, svgs, trace, tl, env, fonts)
+    return _render_seg234_core(tb, fib, bk_np, bg_np, centroids, dom_grids, logo_geom, svgs, trace, tl, env, fonts)
 
 
 _G_DATA: dict = {}
@@ -1900,8 +2136,8 @@ def main() -> int:
     tl = ContinuousClockTimeline(duration_s=DURATION_S)
     env = PrecomputedEnvelopes(trace, tl)
 
-    # 12 keyframe timestamps spanning ALL 4 segments, bright SVG->Silicon morph, Mode A vs B, and ALL 5 spotlights!
-    key_times = [5.0, 12.0, 15.2, 30.0, 46.5, 55.2, 66.8, 79.2, 94.5, 106.0, 118.0, 129.0]
+    # 12 keyframe timestamps including Gemini Intro (3.0s) & NE Projection Arc (5.6s) + all 4 segments & 5 spotlights!
+    key_times = [3.0, 5.6, 12.0, 19.0, 22.2, 37.0, 62.2, 73.8, 86.2, 101.5, 125.0, 136.0]
     if args.preview_only:
         grid = Image.new("RGB", (640 * 4, 360 * 3), (14, 24, 48))
         for idx, ts in enumerate(key_times):
@@ -1915,7 +2151,7 @@ def main() -> int:
 
     ffmpeg_bin = resolve_ffmpeg()
     n_workers = max(1, min(args.workers, os.cpu_count() or 1))
-    print(f"[VIDEO] Encoding {TOTAL_FRAMES} frames ({DURATION_S:.1f}s @ {FPS}fps, {n_workers} workers) via {ffmpeg_bin}", flush=True)
+    print(f"[VIDEO] Encoding {TOTAL_FRAMES} frames ({VIDEO_DURATION_S:.1f}s @ {FPS}fps, {n_workers} workers) via {ffmpeg_bin}", flush=True)
     cmd = [
         ffmpeg_bin, "-y", "-loglevel", "error",
         "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",

@@ -288,7 +288,7 @@ def build_1000_cycle_trace(total_cycles: int = 1040) -> List[CycleRecord]:
                     win = [
                         ("I18", "lw   a0, 0(sp)",  "a0→P32", "SEQ PC+4", (110, 148, 200)),
                         ("I19", "add  a1, s0, s1", "a1→P33", "SEQ PC+4", (110, 148, 200)),
-                        ("I20", "bne  a1, t0, lp", "BR0",    "⚡S1 uBTB!", C_BPU),
+                        ("I20", "bne  a1, t0, lp", "BR0",    "◆S1 uBTB!", C_BPU),
                         ("I21", "lw   a0, 0(sp)",  "a0→P36", "SPEC 预测", C_IFU),
                         ("I22", "add  a1, s0, s1", "a1→P37", "SPEC 预测", C_IFU),
                         ("I23", "mul  a2, s2, s3", "a2→P38", "FTQ 排队", C_IDLE),
@@ -298,7 +298,7 @@ def build_1000_cycle_trace(total_cycles: int = 1040) -> List[CycleRecord]:
                     win = [
                         ("I18", "lw   a0, 0(sp)",  "a0→P32", "IFU 64b", C_IFU),
                         ("I19", "add  a1, s0, s1", "a1→P33", "IFU 64b", C_IFU),
-                        ("I20", "bne  a1, t0, lp", "BR0",    "⚡S2 TAGE✓", C_DONE),
+                        ("I20", "bne  a1, t0, lp", "BR0",    "◆S2 TAGE✓", C_DONE),
                         ("I21", "lw   a0, 0(sp)",  "a0→P36", "FTQ 锁存", C_BPU),
                         ("I22", "add  a1, s0, s1", "a1→P37", "FTQ 锁存", C_BPU),
                         ("I23", "mul  a2, s2, s3", "a2→P38", "S1 uBTB", C_BPU),
@@ -340,17 +340,17 @@ def build_1000_cycle_trace(total_cycles: int = 1040) -> List[CycleRecord]:
                         ("I41", "add  a1, s0, s1", "a1→?",   "写 a1 (旧)", C_EX),
                         ("I42", "mul  a2, s2, s3", "a2→P34", "IQ_MDU", C_EX),
                         ("I43", "xor  a3, a1, s4", "a3→P35", "读旧 a1", C_BPU),
-                        ("I44", "addi a1, a3, 1",  "a1→?",   "✗ a1 WAW!", C_RED),
+                        ("I44", "addi a1, a3, 1",  "a1→?",   "× a1 WAW!", C_RED),
                         ("I45", "bne  a1, t0, lp", "BR0",    "DEC 2W", C_IFU),
                     ]
                 else:
                     sub = "sRAT 当拍将两条 a1 拆映射为物理槽 P33 与 P38（64-PRF），并行冲进 3×8 IQ！"
                     win = [
                         ("I40", "lw   a0, 0(sp)",  "a0→P32", "IQ_MEM", C_MEM),
-                        ("I41", "add  a1, s0, s1", "a1→P33", "⚡REN→P33", C_REN),
+                        ("I41", "add  a1, s0, s1", "a1→P33", "◆REN→P33", C_REN),
                         ("I42", "mul  a2, s2, s3", "a2→P34", "IQ_MDU", C_EX),
                         ("I43", "xor  a3, a1, s4", "a3→P35", "IQ_ALU0", C_BPU),
-                        ("I44", "addi a1, a3, 1",  "a1→P38", "⚡REN→P38!", C_REN),
+                        ("I44", "addi a1, a3, 1",  "a1→P38", "◆REN→P38!", C_REN),
                         ("I45", "bne  a1, t0, lp", "BR0",    "IQ_BRU", C_BPU),
                     ]
                 rob = [("I40", C_MEM), ("P33✓", C_REN), ("I42", C_EX), ("I43", C_BPU), ("P38✓", C_REN), ("I45", C_BPU)]
@@ -363,7 +363,7 @@ def build_1000_cycle_trace(total_cycles: int = 1040) -> List[CycleRecord]:
                 use_3d = 1.0
                 tag = "SEG 3 · 特写 3/5 · L1 D$ Cache Miss + 乱序超车"
                 title = "缓存未命中不躺平：年轻指令绕过慢速 LW 超车！"
-                badge = "⚡ D$ MISS + 3D金属"
+                badge = "◆ D$ MISS + 3D金属"
                 dom = {"fe_bpu": 0.42, "fe_ifu": 0.42, "midend": 0.62, "backend": 1.0, "memblock": 1.0, "clk_tree": 0.85}
                 if step < 9:
                     l1_miss = 1.0
@@ -374,20 +374,20 @@ def build_1000_cycle_trace(total_cycles: int = 1040) -> List[CycleRecord]:
                         ("BPU", "I78,79", C_BPU),
                         ("IFU", "I76,77", C_IFU),
                         ("REN", "I74,75", C_REN),
-                        ("EX",  "I71,73⚡", C_EX),
+                        ("EX",  "I71,73◆", C_EX),
                         ("MEM", f"MISS {step+1}/12", C_MEM),
                         ("ROB", "等 I70*", C_MEM),
                     ]
                     callouts = [("dcache_lsu", "dcache_miss_mshr!", C_MEM), ("prf_cdb", "cdb_wakeup(P33)", C_RET)]
                     win = [
-                        ("I70", "lw   a0, 0(sp)",  "a0→P32", f"✗ D$ MISS {step+1}/12", C_MEM),
-                        ("I71", "add  a1, s0, s1", "a1→P33", "⚡EX0 超车!", C_RET),
+                        ("I70", "lw   a0, 0(sp)",  "a0→P32", f"× D$ MISS {step+1}/12", C_MEM),
+                        ("I71", "add  a1, s0, s1", "a1→P33", "◆EX0 超车!", C_RET),
                         ("I72", "mul  a2, s2, s3", "a2→P34", "MDU 2/3", C_EX),
-                        ("I73", "xor  a3, a1, s4", "a3→P35", "⚡CDB 唤醒", C_BPU),
+                        ("I73", "xor  a3, a1, s4", "a3→P35", "◆CDB 唤醒", C_BPU),
                         ("I74", "addi a1, a3, 1",  "a1→P38", "IQ_ALU1", C_REN),
                         ("I75", "bne  a1, t0, lp", "BR0",    "IQ_BRU", C_BPU),
                     ]
-                    rob = [("MISS*", C_MEM), ("I71✓", C_DONE), ("I72*", C_EX), ("I73⚡", C_RET), ("I74", C_IDLE), ("I75", C_IDLE)]
+                    rob = [("MISS*", C_MEM), ("I71✓", C_DONE), ("I72*", C_EX), ("I73◆", C_RET), ("I74", C_IDLE), ("I75", C_IDLE)]
                 elif step < 16:
                     l1_miss = 0.6
                     ret = 0 if step % 2 == 0 else 1
@@ -407,7 +407,7 @@ def build_1000_cycle_trace(total_cycles: int = 1040) -> List[CycleRecord]:
                         ("I71", "add  a1, s0, s1", "a1→P33", "DONE✓ 等头", C_DONE),
                         ("I72", "mul  a2, s2, s3", "a2→P34", "DONE✓ 等头", C_DONE),
                         ("I73", "xor  a3, a1, s4", "a3→P35", "DONE✓ 等头", C_DONE),
-                        ("I74", "addi a1, a3, 1",  "a1→P38", "⚡EX1 完工!", C_RET),
+                        ("I74", "addi a1, a3, 1",  "a1→P38", "◆EX1 完工!", C_RET),
                         ("I75", "bne  a1, t0, lp", "BR0",    "EX0 BRU✓", C_BPU),
                     ]
                     rob = [("MISS*", C_MEM), ("I71✓", C_DONE), ("I72✓", C_DONE), ("I73✓", C_DONE), ("I74✓", C_DONE), ("I75✓", C_DONE)]
@@ -449,13 +449,13 @@ def build_1000_cycle_trace(total_cycles: int = 1040) -> List[CycleRecord]:
                     tag = "SEG 3 · 特写 4/5 · 分支误预测冲刷（警戒红）"
                     title = "猜错代价：4-Checkpoint 回滚 + IPC 骤降"
                     sub = "BRU 检出分支猜错 → 前端与重命名中所有年轻投机指令瞬间 FLUSH，流水排空 IPC 断崖跌落！"
-                    badge = "✗ MISPRED FLUSH"
+                    badge = "× MISPRED FLUSH"
                     cache_str = "4-Chkpt 1拍回滚"
                     dom = {"fe_bpu": 0.85, "fe_ifu": 0.35, "midend": 1.0, "backend": 1.0, "memblock": 0.30, "clk_tree": 0.78}
                     pipe_tbl = [
                         ("BPU", "REDIR!", C_RED),
                         ("IFU", "FLUSH×", C_RED),
-                        ("REN", "CHKPT↩", C_RED),
+                        ("REN", "CHKPT←", C_RED),
                         ("EX",  "BRU 错!", C_RED),
                         ("MEM", "HOLD", C_IDLE),
                         ("ROB", "保老清少", C_RED),
@@ -466,10 +466,10 @@ def build_1000_cycle_trace(total_cycles: int = 1040) -> List[CycleRecord]:
                         ("I91", "add  a1, s0, s1", "a1→P33", "DONE✓ 保留", C_DONE),
                         ("I92", "mul  a2, s2, s3", "a2→P34", "DONE✓ 保留", C_DONE),
                         ("I93", "xor  a3, a1, s4", "a3→P35", "DONE✓ 保留", C_DONE),
-                        ("I94", "bne  a1, t0, lp", "BR0",    "✗ BRU 错判!", C_RED),
-                        ("S95", "spec_path_op",    "P39×",   "✗ FLUSH 清空", C_RED),
+                        ("I94", "bne  a1, t0, lp", "BR0",    "× BRU 错判!", C_RED),
+                        ("S95", "spec_path_op",    "P39×",   "× FLUSH 清空", C_RED),
                     ]
-                    rob = [("I90✓", C_DONE), ("I91✓", C_DONE), ("I92✓", C_DONE), ("I93✓", C_DONE), ("BR✗", C_RED), ("S95×", C_RED)]
+                    rob = [("I90✓", C_DONE), ("I91✓", C_DONE), ("I92✓", C_DONE), ("I93✓", C_DONE), ("BR×", C_RED), ("S95×", C_RED)]
                 else:
                     somber = 0.0
                     use_3d = 0.0

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Cinematic minimalist soundtrack synthesizer for CoreKernel-O2's 132.00s v2 showcase.
+"""Cinematic minimalist soundtrack synthesizer for CoreKernel-O2's 139.00s v2 showcase.
 
-Synthesizes a 44.1 kHz, 16-bit PCM stereo WAV track (exact 132.000 s = 5,821,200 frames)
+Synthesizes a 44.1 kHz, 16-bit PCM stereo WAV track (exact 139.000 s = 6,129,900 frames:
+7.000 s Gemini Neon Four-Pointed Star Intro + 132.000 s continuous-clock showcase shifted +7.0 s)
 using pure Python + NumPy + standard library `wave` (zero external DAW/synth dependencies):
   - Physical-feeling felt piano (inharmonic partials, 8.5-18 ms wool-felt hammer attack,
     two-stage string decay, stereo trichord micro-detuning, subtle keybed thump)
@@ -11,7 +12,7 @@ using pure Python + NumPy + standard library `wave` (zero external DAW/synth dep
   - 8-channel Walsh-Hadamard Feedback Delay Network (FDN) studio hall reverb via exact FFT
   - DC-offset removal, stereo-linked soft-knee limiting near -1.50 dBFS, and smooth fades
 
-Aligned 1:1 to `docs/video/corekernel_o2_storyboard.md` (132.000 s continuous-clock v2 cue sheet).
+Aligned 1:1 to `docs/video/corekernel_o2_storyboard.md` (+7.000 s Gemini intro prepended).
 """
 from __future__ import annotations
 
@@ -28,8 +29,10 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT = ROOT / "results" / "videos" / "corekernel_o2_score.wav"
 
 SR = 44100
-DURATION_S = 132.0
-N_SAMPLES = int(round(SR * DURATION_S))  # Exact 5,821,200 frames
+INTRO_S = 7.0
+MAIN_DURATION_S = 132.0
+DURATION_S = INTRO_S + MAIN_DURATION_S  # Exact 139.000 s
+N_SAMPLES = int(round(SR * DURATION_S))  # Exact 6,129,900 frames
 CHANNELS = 2
 SAMPLE_WIDTH = 2  # 16-bit PCM
 
@@ -106,13 +109,14 @@ def mix_stereo(
     wet_send: float = 0.32,
 ) -> None:
     """Add stereo signal into dry and reverb-send buses with bounds clipping."""
+    buf_len = dry_buf.shape[0]
     i0 = int(round(start_s * SR))
     n = len(sig_l)
-    if i0 >= N_SAMPLES or i0 + n <= 0:
+    if i0 >= buf_len or i0 + n <= 0:
         return
     src_start = max(0, -i0)
     dst_start = max(0, i0)
-    length = min(n - src_start, N_SAMPLES - dst_start)
+    length = min(n - src_start, buf_len - dst_start)
     if length <= 0:
         return
     sl = sig_l[src_start : src_start + length]
@@ -637,13 +641,107 @@ def apply_fdn_reverb(wet_bus: np.ndarray) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
-# Full 132.000-Second Continuous-Clock v2 Composition
+# 7.000-Second Gemini Neon Four-Pointed Star Intro (0.0 – 7.0s)
+# ---------------------------------------------------------------------------
+
+def compose_intro_gemini(dry: np.ndarray, wet: np.ndarray) -> None:
+    """Compose the 7.000-second Gemini Neon Four-Pointed Star Intro flowing seamlessly into 7.0s Prologue.
+
+    - 0.0 – 2.2s (Spark Ignition): Delicate ethereal crystalline shimmer + airy E-Lydian/E-major neon pad
+    - 2.2 – 4.6s (GEMINI x COREKERNEL-O2 Lockup): Sleek felt-piano + crystalline bell chord bloom (E4-B4-F#5-G#5/B5)
+    - 4.6 – 7.0s (Comet Arc Projection -> NE Die Corner): Ascending stereo-sweeping glass arpeggio glint,
+      landing with a warm resonant open-fifth lock-in chime at 6.40s that dissolves seamlessly into 7.0s Em9 Prologue!
+    """
+    # --- 0.0 – 2.2s: Spark Ignition in Cyber Space ---
+    # Airy E-major / E-Lydian neon pad rising gracefully from silence (35ms master fade-in smooths start)
+    add_analog_pad_chord(
+        dry, wet, 0.04, 2.65,
+        ["E3", "B3", "F#4", "G#4"],
+        level=0.118, brightness=0.76, fade_in_s=1.80, fade_out_s=0.70, wet_send=0.58,
+    )
+    add_sub_bloom(dry, wet, 0.55, 2.45, "E2", level=0.045, fade_in_s=1.15, fade_out_s=0.60)
+
+    # Ethereal crystalline harmonic shimmer as the prismatic four-pointed star ignites center-screen
+    add_crystalline_chime(dry, wet, 0.22, "B5",  level=0.040, dur_s=1.95, pan=-0.20, wet_send=0.60)
+    add_crystalline_chime(dry, wet, 0.70, "F#6", level=0.046, dur_s=1.95, pan=+0.22, wet_send=0.62)
+    add_crystalline_chime(dry, wet, 1.22, "G#6", level=0.042, dur_s=1.90, pan=-0.12, wet_send=0.62)
+    add_crystalline_chime(dry, wet, 1.72, "A#5", level=0.036, dur_s=1.20, pan=+0.14, wet_send=0.58)  # subtle E-Lydian glint
+    add_piano_note(dry, wet, 1.55, "B4", vel=0.32, dur_s=1.05, brightness=0.96, pan=-0.06, wet_send=0.50, attack_ms=14.0)
+
+    # --- 2.2 – 4.6s: GEMINI x COREKERNEL-O2 Lockup ---
+    # Warm wide Eadd9 neon pad swell + sculptural sub-bass anchor
+    add_analog_pad_chord(
+        dry, wet, 1.95, 5.10,
+        ["E2", "B2", "G#3", "F#4", "B4"],
+        level=0.148, brightness=0.78, fade_in_s=0.65, fade_out_s=0.95, wet_send=0.54,
+    )
+    add_sub_bloom(dry, wet, 2.15, 4.75, "E2", level=0.068, fade_in_s=0.45, fade_out_s=0.70)
+
+    # Iconic, sleek, modern felt-piano + crystalline bell chord bloom (E4 - B4 - F#5 - G#5 / B5)
+    add_piano_chord(
+        dry, wet, 2.20,
+        ["E2", "B2", "E3", "E4", "B4", "F#5", "G#5"],
+        vel=0.58, dur_s=2.45, strum_s=0.034, brightness=1.10, wet_send=0.48,
+    )
+    add_crystalline_chime(dry, wet, 2.22, "E5",  level=0.056, dur_s=2.20, pan=-0.22, wet_send=0.56)
+    add_crystalline_chime(dry, wet, 2.36, "B5",  level=0.066, dur_s=2.30, pan=+0.08, wet_send=0.58)
+    add_crystalline_chime(dry, wet, 2.52, "F#6", level=0.058, dur_s=2.35, pan=-0.10, wet_send=0.60)
+    add_crystalline_chime(dry, wet, 2.70, "G#6", level=0.054, dur_s=2.40, pan=+0.24, wet_send=0.60)
+
+    # Clean poised crest in the middle of the lockup hold (spacious, never cluttered)
+    add_piano_note(dry, wet, 3.05, "B5",  vel=0.46, dur_s=1.65, brightness=1.12, pan=+0.06, wet_send=0.48, attack_ms=10.0)
+    add_piano_note(dry, wet, 3.78, "F#5", vel=0.38, dur_s=1.25, brightness=1.02, pan=-0.08, wet_send=0.48, attack_ms=11.0)
+
+    # --- 4.6 – 7.0s: Comet Arc Projection -> NE Corner of Real 3D Silicon Die ---
+    # Open neutral E5/Esus2 pad bridges seamlessly from E major -> 7.0s E minor Prologue (zero clash, zero gap!)
+    add_analog_pad_chord(
+        dry, wet, 4.45, 7.80,
+        ["E2", "B2", "E3", "F#4", "B4"],
+        level=0.136, brightness=0.68, fade_in_s=0.65, fade_out_s=1.20, wet_send=0.55,
+    )
+
+    # Graceful sweeping ascending glass-arpeggio glint following the star curving into NE corner (pan L -> R!)
+    comet_glint = [
+        (4.60, "E5",  0.46, 0.052, -0.30),
+        (4.86, "F#5", 0.48, 0.056, -0.16),
+        (5.12, "B5",  0.50, 0.060, -0.02),
+        (5.38, "E6",  0.52, 0.064, +0.12),
+        (5.64, "F#6", 0.50, 0.062, +0.26),
+        (5.92, "B6",  None, 0.048, +0.36),
+    ]
+    for tc, nc, p_vel, c_lvl, pan_c in comet_glint:
+        add_crystalline_chime(dry, wet, tc, nc, level=c_lvl, dur_s=1.45, pan=pan_c, wet_send=0.58)
+        if p_vel is not None:
+            add_piano_note(dry, wet, tc, nc, vel=p_vel, dur_s=0.85, brightness=1.16, pan=pan_c * 0.85, wet_send=0.44, attack_ms=8.8)
+
+    # EXACT CUE AT 6.40s: Warm resonant crystalline lock-in chime in the NE corner -> flows into 7.0s Prologue!
+    add_sub_bloom(dry, wet, 6.32, 7.65, "E2", level=0.060, fade_in_s=0.14, fade_out_s=0.90)
+    add_piano_chord(
+        dry, wet, 6.40,
+        ["E2", "B2", "E3", "B3", "F#4", "B4", "E5"],
+        vel=0.56, dur_s=1.85, strum_s=0.022, brightness=1.06, wet_send=0.52,
+    )
+    add_crystalline_chime(dry, wet, 6.40, "E5",  level=0.068, dur_s=2.15, pan=+0.20, wet_send=0.58)
+    add_crystalline_chime(dry, wet, 6.44, "B5",  level=0.072, dur_s=2.25, pan=+0.26, wet_send=0.60)
+    add_crystalline_chime(dry, wet, 6.50, "F#6", level=0.056, dur_s=2.30, pan=+0.30, wet_send=0.62)
+
+
+# ---------------------------------------------------------------------------
+# Full 139.000-Second Continuous-Clock v2 Composition (7.0s Intro + 132.0s Main)
 # ---------------------------------------------------------------------------
 
 def compose_score() -> Tuple[np.ndarray, np.ndarray]:
-    """Compose the complete 132.000-second CoreKernel-O2 v2 showcase soundtrack."""
-    dry = np.zeros((N_SAMPLES, 2), dtype=np.float64)
-    wet = np.zeros((N_SAMPLES, 2), dtype=np.float64)
+    """Compose the complete 139.000-second CoreKernel-O2 showcase soundtrack."""
+    full_dry = np.zeros((N_SAMPLES, 2), dtype=np.float64)
+    full_wet = np.zeros((N_SAMPLES, 2), dtype=np.float64)
+
+    # 1. Prepend 7.000s Gemini Neon Four-Pointed Star Intro (0.0 – 7.0s; reverb tail carries across 7.0s!)
+    compose_intro_gemini(full_dry, full_wet)
+
+    # 2. Shift the entire verified 132.000s v2 showcase by EXACTLY +7.000 s (+308,700 samples) via slice views!
+    intro_off = int(round(INTRO_S * SR))
+    dry = full_dry[intro_off:]
+    wet = full_wet[intro_off:]
 
     # =========================================================================
     # PROLOGUE (0.0 – 10.0s): Electric Neon 3D Split + 180x180 um Macro
@@ -1227,7 +1325,7 @@ def compose_score() -> Tuple[np.ndarray, np.ndarray]:
     add_piano_note(dry, wet, 128.20, "F#5", vel=0.34, dur_s=2.05, brightness=0.88, pan=0.10, wet_send=0.54)
     add_piano_note(dry, wet, 128.90, "E5",  vel=0.30, dur_s=2.05, brightness=0.84, pan=0.00, wet_send=0.56)
 
-    return dry, wet
+    return full_dry, full_wet
 
 
 # ---------------------------------------------------------------------------
@@ -1273,9 +1371,9 @@ def master_audio(dry: np.ndarray, wet: np.ndarray) -> np.ndarray:
     mix[:fade_in_n, 0] *= fi_curve
     mix[:fade_in_n, 1] *= fi_curve
 
-    # Graceful final fade-out from 129.0s to 131.70s, and exact digital silence 131.70s..132.00s
-    fo_start = int(round(129.00 * SR))
-    fo_end = int(round(131.70 * SR))
+    # Graceful final fade-out from 136.00s to 138.70s, and exact digital silence 138.70s..139.00s
+    fo_start = int(round((129.00 + INTRO_S) * SR))
+    fo_end = int(round((131.70 + INTRO_S) * SR))
     fo_len = fo_end - fo_start
     u_fo = np.arange(fo_len, dtype=np.float64) / fo_len
     fo_curve = (0.5 * (1.0 + np.cos(math.pi * u_fo))) ** 1.35
@@ -1328,24 +1426,24 @@ def write_wav_16bit(path: Path, stereo: np.ndarray) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Programmatic WAV Verification (132.000 s v2 Cue Sheet)
+# Programmatic WAV Verification (139.000 s: 7.0s Gemini Intro + 132.0s v2 Main)
 # ---------------------------------------------------------------------------
 
-SEGMENTS: List[Tuple[str, float, float]] = [
+_MAIN_SEGMENTS_132: List[Tuple[str, float, float]] = [
     ("Prologue (3D Neon Split)",               0.0,  10.0),
     ("Seg 1a (3-Hero Arch + Silicon Drop)",   10.0,  15.0),
     ("Seg 1b (156.9M->0.9Hz Ritardando)",     15.0,  24.0),
     ("Seg 2 (Mode A ~0.9Hz Step Track)",      24.0,  44.0),
     ("Seg 3 Entry (Accel to Cruise)",         44.0,  49.0),
-    ("Spot 1 (BPU Launch + 52.5s Chime)",     49.0,  56.5),
+    ("Spot 1 (BPU Launch + 59.5s Chime)",     49.0,  56.5),
     ("Cruise Bridge 1",                       56.5,  61.5),
     ("Spot 2 (2W Rename WAW Twin Voices)",    61.5,  69.0),
     ("Cruise Bridge 2",                       69.0,  74.0),
-    ("Spot 3 (D$ Miss + OoO + 82s Refill)",   74.0,  84.5),
+    ("Spot 3 (D$ Miss + OoO + 89s Refill)",   74.0,  84.5),
     ("Energetic Cruise Build",                84.5,  89.5),
     ("Spot 4a (MISPRED FLUSH - SOMBER)",      89.5,  96.5),
     ("  └─ Cavernous Quiet Breath",           91.0,  95.5),
-    ("Spot 4b (96.5s TAGE Recovery)",         96.5, 100.0),
+    ("Spot 4b (103.5s TAGE Recovery)",        96.5, 100.0),
     ("Cruise Surge",                         100.0, 103.5),
     ("Spot 5 (32-ROB 2W Pair Commit)",       103.5, 108.0),
     ("Seg 4a (Exp Accel 100ns->10us)",       108.0, 115.5),
@@ -1355,9 +1453,15 @@ SEGMENTS: List[Tuple[str, float, float]] = [
     ("  └─ Final Complete Silence",          131.7, 132.0),
 ]
 
+SEGMENTS: List[Tuple[str, float, float]] = [
+    ("Intro-a (0.0-2.2s Spark Ignition)",      0.0,   2.2),
+    ("Intro-b (2.2-4.6s GEMINI Lockup)",       2.2,   4.6),
+    ("Intro-c (4.6-7.0s Comet + 6.4s Lock)",   4.6,   7.0),
+] + [(lbl, t0 + INTRO_S, t1 + INTRO_S) for (lbl, t0, t1) in _MAIN_SEGMENTS_132]
+
 
 def verify_wav(path: Path) -> bool:
-    """Read back WAV file and verify duration, format, peak, DC, clicks, and v2 dynamics."""
+    """Read back WAV file and verify duration, format, peak, DC, clicks, and 139s dynamics."""
     with wave.open(str(path), "rb") as wf:
         ch = wf.getnchannels()
         sw = wf.getsampwidth()
@@ -1374,7 +1478,7 @@ def verify_wav(path: Path) -> bool:
     clipped = int(np.sum(np.abs(data) >= 0.9999))
     max_dx = float(np.max(np.abs(np.diff(data, axis=0))))
 
-    print(f"=== WAV Verification (v2 132s): {path.relative_to(ROOT)} ===")
+    print(f"=== WAV Verification (v2 139s = 7s Gemini Intro + 132s Main): {path.relative_to(ROOT)} ===")
     print(f"  Format   : {sr} Hz, {sw * 8}-bit PCM, {ch} ch")
     print(f"  Frames   : {nframes:,} (exact duration = {dur:.6f} s)")
     print(f"  Peak     : {peak_lin:.5f} ({peak_db:.2f} dBFS), clipped samples = {clipped}")
@@ -1404,16 +1508,21 @@ def verify_wav(path: Path) -> bool:
             f"RMS={rms_db:7.2f} dBFS  Peak={pk_db:7.2f} dBFS  Cent={cent:5.1f}Hz  Corr={corr:+.2f}"
         )
 
-    rms_sp3 = seg_rms["Spot 3 (D$ Miss + OoO + 82s Refill)"]
+    # Seamless 6.4s lock-in -> 7.0s Prologue handoff check (zero silence gap across 6.7-7.3s)
+    bridge_sl = data[int(round(6.7 * sr)) : int(round(7.3 * sr))]
+    bridge_rms_db = 20.0 * math.log10(max(math.sqrt(float(np.mean(bridge_sl ** 2))), 1e-12))
+
+    rms_intro_b = seg_rms["Intro-b (2.2-4.6s GEMINI Lockup)"]
+    rms_sp3 = seg_rms["Spot 3 (D$ Miss + OoO + 89s Refill)"]
     rms_bld = seg_rms["Energetic Cruise Build"]
     rms_flush = seg_rms["Spot 4a (MISPRED FLUSH - SOMBER)"]
     rms_breath = seg_rms["  └─ Cavernous Quiet Breath"]
-    rms_rec = seg_rms["Spot 4b (96.5s TAGE Recovery)"]
+    rms_rec = seg_rms["Spot 4b (103.5s TAGE Recovery)"]
     rms_rob = seg_rms["Spot 5 (32-ROB 2W Pair Commit)"]
     rms_end = seg_rms["  └─ Final Complete Silence"]
 
     cent_flush = seg_cent["Spot 4a (MISPRED FLUSH - SOMBER)"]
-    cent_rec = seg_cent["Spot 4b (96.5s TAGE Recovery)"]
+    cent_rec = seg_cent["Spot 4b (103.5s TAGE Recovery)"]
 
     drop_vs_sp3 = rms_sp3 - rms_flush
     drop_vs_bld = rms_bld - rms_flush
@@ -1421,19 +1530,21 @@ def verify_wav(path: Path) -> bool:
 
     ok = True
     checks = [
-        ("Exact frame count (5,821,200 = 132.000 s)", nframes == N_SAMPLES),
+        ("Exact frame count (6,129,900 = 139.000 s)", nframes == N_SAMPLES),
         ("Exact sample rate (44100 Hz)", sr == SR),
         ("Stereo 16-bit PCM", ch == 2 and sw == 2),
         ("Peak < 0.88 & zero clipping", peak_lin < 0.88 and clipped == 0),
         ("Peak near -1.50 dBFS (-2.0..-1.1)", -2.0 <= peak_db <= -1.1),
         ("Clean DC offset (< 1e-4)", abs(dc_l) < 1e-4 and abs(dc_r) < 1e-4),
         (f"Zero-click smoothness (max |dx| < 0.18, got {max_dx:.4f})", max_dx < 0.18),
-        (f"Somber flush (89.5-96.5s) quieter than Spot 3 (74-84.5s) by >= 9.5 dB (got {drop_vs_sp3:.2f} dB)", drop_vs_sp3 >= 9.5),
-        (f"Somber flush (89.5-96.5s) quieter than Build (84.5-89.5s) by >= 10 dB (got {drop_vs_bld:.2f} dB)", drop_vs_bld >= 10.0),
-        (f"Somber flush (89.5-96.5s) quieter than ROB (103.5-108s) by >= 10 dB (got {drop_vs_rob:.2f} dB)", drop_vs_rob >= 10.0),
-        (f"Cavernous breath (91-95.5s) hushed (< -28 dBFS, got {rms_breath:.2f} dBFS)", rms_breath < -28.0),
+        (f"Gemini Lockup (2.2-4.6s) luminous & balanced (-22..-14 dBFS, got {rms_intro_b:.2f} dBFS)", -22.0 <= rms_intro_b <= -14.0),
+        (f"Seamless 6.7-7.3s Intro->Prologue bridge (no gap, > -25 dBFS, got {bridge_rms_db:.2f} dBFS)", bridge_rms_db > -25.0),
+        (f"Somber flush (96.5-103.5s) quieter than Spot 3 (81-91.5s) by >= 9.5 dB (got {drop_vs_sp3:.2f} dB)", drop_vs_sp3 >= 9.5),
+        (f"Somber flush (96.5-103.5s) quieter than Build (91.5-96.5s) by >= 10 dB (got {drop_vs_bld:.2f} dB)", drop_vs_bld >= 10.0),
+        (f"Somber flush (96.5-103.5s) quieter than ROB (110.5-115s) by >= 10 dB (got {drop_vs_rob:.2f} dB)", drop_vs_rob >= 10.0),
+        (f"Cavernous breath (98-102.5s) hushed (< -28 dBFS, got {rms_breath:.2f} dBFS)", rms_breath < -28.0),
         (f"Somber flush dark centroid (< 140 Hz, got {cent_flush:.1f} Hz) vs bright recovery (> 320 Hz, got {cent_rec:.1f} Hz)", cent_flush < 140.0 and cent_rec > 320.0),
-        (f"Final silence (131.7-132.0s) complete (< -90 dBFS, got {rms_end:.2f} dBFS)", rms_end < -90.0),
+        (f"Final silence (138.7-139.0s) complete (< -90 dBFS, got {rms_end:.2f} dBFS)", rms_end < -90.0),
     ]
     print("  Gate Checks:")
     for desc, passed in checks:
@@ -1445,7 +1556,7 @@ def verify_wav(path: Path) -> bool:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Synthesize CoreKernel-O2 132s v2 showcase soundtrack.")
+    parser = argparse.ArgumentParser(description="Synthesize CoreKernel-O2 139s v2 showcase soundtrack.")
     parser.add_argument("-o", "--output", type=Path, default=DEFAULT_OUT, help="Output stereo WAV path.")
     parser.add_argument("--no-verify", action="store_true", help="Skip readback verification.")
     args = parser.parse_args(argv)
