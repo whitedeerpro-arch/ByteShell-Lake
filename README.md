@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/figures/byteshell_banner.svg" alt="ByteShell (白蚬湖 · CoreKernel-O2) Gemini Neon Banner" width="100%"/>
+  <img src="docs/figures/byteshell_banner.svg" alt="ByteShell Lake (白蚬湖 · CoreKernel-O2) Gemini Neon Banner" width="100%"/>
 </p>
 
 <p align="center">
@@ -10,15 +10,15 @@
   <img src="https://img.shields.io/badge/Linux%205.0-0.95s%20Silicon%20Boot%20%2F%208M%20RVFI%200%20Err-C84BFF.svg" alt="Linux 5.0"/>
 </p>
 
-# ByteShell（白蚬 · `CoreKernel-O2` v1.2）
+# ByteShell Lake（白蚬湖 · `CoreKernel-O2` v1.2）
 
 > **Named after Baixian Lake (白蚬湖, *"White Clam / White Shell Lake"*) in Suzhou Zhouzhuang, China.**  
-> Whereas **XiangShan (香山)** names its giant 64-bit out-of-order cores after vast northern lakes (*Yanqihu*, *Nanhu*, *Kunminghu*), **ByteShell** takes its name from a petite Jiangnan freshwater-shell lake (**白蚬湖**) — a playful triple wordplay:
+> Whereas **XiangShan (香山)** names its giant 64-bit out-of-order cores after vast northern lakes (*Yanqihu*, *Nanhu*, *Kunminghu*), **ByteShell Lake** takes its name from a petite Jiangnan freshwater-shell lake (**白蚬湖**) — a playful triple wordplay:
 > - **Byte** — compact, nimble **32-bit 2-Wide Out-of-Order** scale (`9.59 mm²` on open-source `SKY130A 130 nm`);
 > - **Shell (蚬)** — literally the tiny freshwater *clam shell* (*ByteClam / White-Shell*) cradling a real silicon pearl, echoing **`whitedeerpro-arch`** (*White Deer × White Shell*);
 > - **Shell (`/ #`)** — boots **OpenSBI v0.5 + real Linux 5.0.0 + BusyBox** straight to an interactive **`/ #` shell** in **`0.95 seconds`** of real silicon time (`148.76M cycles ÷ 156.94 MHz`).
 
-**ByteShell** (codename `CoreKernel-O2`) is an original, MIT-licensed, 32-bit **2-Wide Out-of-Order (OoO) RISC-V Linux processor** (`RV32IMAC_Zicsr_Zifencei` + Priv v1.12 `M/S/U` + `Sv32`) written from scratch in SystemVerilog for **SkyWater SKY130A 130 nm ASIC** (`sky130_fd_sc_hs` 12-track + `8×` OpenRAM 1KB/2KB hard macros + custom NE `met5` emblem macro).
+**ByteShell Lake** (codename `CoreKernel-O2`) is an original, MIT-licensed, 32-bit **2-Wide Out-of-Order (OoO) RISC-V Linux processor** (`RV32IMAC_Zicsr_Zifencei` + Priv v1.12 `M/S/U` + `Sv32`) written from scratch in SystemVerilog for **SkyWater SKY130A 130 nm ASIC** (`sky130_fd_sc_hs` 12-track + `8×` OpenRAM 1KB/2KB hard macros + custom NE `met5` emblem macro).
 
 ---
 
