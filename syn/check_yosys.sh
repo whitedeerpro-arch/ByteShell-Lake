@@ -17,11 +17,22 @@ LOG_FILE="${OUT_DIR}/${TOP}_${MODE}.log"
 SV2V_OUT="${OUT_DIR}/${TOP}_${MODE}_sv2v.v"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SV2V_BIN="${SV2V_BIN:-${SCRIPT_DIR}/../.tools/sv2v/sv2v}"
+EDA_TOOLS_DIR="${EDA_TOOLS_DIR:-/opt/eda_tools}"
+SV2V_BIN="${SV2V_BIN:-}"
 USE_SV2V=0
-if [[ -x "${SV2V_BIN}" ]]; then
-  USE_SV2V=1
-elif command -v sv2v >/dev/null 2>&1; then
+for _cand in \
+  "${SV2V_BIN}" \
+  "${SCRIPT_DIR}/../.tools/sv2v/sv2v" \
+  "${EDA_TOOLS_DIR}/bin/sv2v" \
+  "${EDA_TOOLS_DIR}/sv2v/sv2v"
+do
+  if [[ -n "${_cand}" && -x "${_cand}" ]]; then
+    SV2V_BIN="${_cand}"
+    USE_SV2V=1
+    break
+  fi
+done
+if [[ "${USE_SV2V}" == "0" ]] && command -v sv2v >/dev/null 2>&1; then
   SV2V_BIN="$(command -v sv2v)"
   USE_SV2V=1
 fi

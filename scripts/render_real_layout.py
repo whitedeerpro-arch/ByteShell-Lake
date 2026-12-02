@@ -120,6 +120,7 @@ def find_sky130_pdk() -> Path:
     if env_pdk:
         p = Path(env_pdk).expanduser()
         candidates.extend([p / "sky130A", p])
+    candidates.extend([Path("/opt/eda_pdk/sky130A"), Path("/opt/eda_pdk")])
     home_volare = Path.home() / ".volare"
     candidates.extend([home_volare / "sky130A", home_volare])
 

@@ -33,10 +33,10 @@ def resolve_pdk() -> Path:
             return p / "sky130A"
         if (p / "libs.ref").is_dir():
             return p
-    cand = Path.home() / ".volare" / "sky130A"
-    if cand.is_dir():
-        return cand
-    raise FileNotFoundError("Cannot locate SKY130A PDK (set PDK_ROOT or install ~/.volare/sky130A)")
+    for cand in (Path("/opt/eda_pdk/sky130A"), Path.home() / ".volare" / "sky130A"):
+        if cand.is_dir():
+            return cand
+    raise FileNotFoundError("Cannot locate SKY130A PDK (set PDK_ROOT or install /opt/eda_pdk/sky130A or ~/.volare/sky130A)")
 
 
 def resolve_bin(name: str, extra_dirs: list[Path] | None = None) -> Path:
@@ -82,9 +82,10 @@ RCX_MAX = OL_TECH / "rules.openrcx.sky130A.max.magic"
 RCX_MIN = OL_TECH / "rules.openrcx.sky130A.min.magic"
 DRC_EXCLUDE_FILE = OL_HD / "drc_exclude.cells"
 
+EDA_TOOLS = Path(os.environ.get("EDA_TOOLS_DIR", "/opt/eda_tools"))
 YOSYS = resolve_bin("yosys", [EDA_BIN])
 OPENROAD = resolve_bin("openroad", [EDA_BIN])
-SV2V = resolve_bin("sv2v", [REPO / ".tools/sv2v"])
+SV2V = resolve_bin("sv2v", [REPO / ".tools/sv2v", EDA_TOOLS / "bin", EDA_TOOLS / "sv2v"])
 MAGIC = resolve_bin("magic", [EDA_BIN])
 NETGEN = resolve_bin("netgen", [EDA_BIN])
 

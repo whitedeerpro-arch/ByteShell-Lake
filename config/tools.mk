@@ -47,18 +47,30 @@ MAGIC  ?= magic
 NETGEN ?= netgen
 KLAYOUT ?= klayout
 
-# SKY130A PDK discovery
-PDK_ROOT ?= $(HOME)/.volare
+# SKY130A PDK discovery (respects PDK_ROOT, then /opt/eda_pdk, then ~/.volare)
+ifeq ($(origin PDK_ROOT), undefined)
+  ifneq ($(wildcard /opt/eda_pdk/sky130A),)
+    PDK_ROOT := /opt/eda_pdk
+  else
+    PDK_ROOT := $(HOME)/.volare
+  endif
+endif
 PDK      ?= $(PDK_ROOT)/sky130A
 SKY130_SC_HD   := $(PDK)/libs.ref/sky130_fd_sc_hd
 SKY130_SRAM    := $(PDK)/libs.ref/sky130_sram_macros
 SKY130_OL_TECH := $(PDK)/libs.tech/openlane
 
-# RISC-V Cross-Compiler & DTC discovery (prefers repo-local .tools/)
+# RISC-V Cross-Compiler & DTC discovery (prefers EDA_TOOLS_DIR / repo .tools / /opt/eda_tools)
+EDA_TOOLS_DIR ?= /opt/eda_tools
 LOCAL_XPACK_BIN := $(TOOLS_DIR)/riscv-gcc/bin
+SHARED_XPACK_BIN := $(EDA_TOOLS_DIR)/riscv-gcc/bin
 ifeq ($(origin RISCV_PREFIX), undefined)
   ifneq ($(wildcard $(LOCAL_XPACK_BIN)/riscv-none-elf-gcc),)
     RISCV_PREFIX := $(LOCAL_XPACK_BIN)/riscv-none-elf-
+  else ifneq ($(wildcard $(SHARED_XPACK_BIN)/riscv-none-elf-gcc),)
+    RISCV_PREFIX := $(SHARED_XPACK_BIN)/riscv-none-elf-
+  else ifneq ($(shell command -v riscv-none-elf-gcc 2>/dev/null),)
+    RISCV_PREFIX := riscv-none-elf-
   else ifneq ($(shell command -v riscv32-unknown-elf-gcc 2>/dev/null),)
     RISCV_PREFIX := riscv32-unknown-elf-
   else ifneq ($(shell command -v riscv64-unknown-elf-gcc 2>/dev/null),)
@@ -71,9 +83,12 @@ ifeq ($(origin RISCV_PREFIX), undefined)
 endif
 
 LOCAL_DTC_BIN := $(TOOLS_DIR)/dtc/usr/bin/dtc
+SHARED_DTC_BIN := $(EDA_TOOLS_DIR)/bin/dtc
 ifeq ($(origin DTC), undefined)
   ifneq ($(wildcard $(LOCAL_DTC_BIN)),)
     DTC := $(LOCAL_DTC_BIN)
+  else ifneq ($(wildcard $(SHARED_DTC_BIN)),)
+    DTC := $(SHARED_DTC_BIN)
   else
     DTC := dtc
   endif
