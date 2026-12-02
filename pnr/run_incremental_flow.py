@@ -434,19 +434,21 @@ def run_cmd(
     env = os.environ.copy()
     env["PDK_ROOT"] = str(PDK.parent)
     t0 = time.time()
-    proc = subprocess.run(
-        argv,
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
-    dt = time.time() - t0
-    combined = proc.stdout + ("\n--- STDERR ---\n" + proc.stderr if proc.stderr else "")
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text(combined)
+    with log_path.open("w") as lf:
+        proc = subprocess.run(
+            argv,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=lf,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+        )
+    dt = time.time() - t0
+    combined = log_path.read_text(errors="replace")
+    proc = subprocess.CompletedProcess(argv, proc.returncode, stdout=combined, stderr="")
     if not quiet:
         print(f"  [{dt:6.1f}s] {' '.join(argv[:3])} -> rc={proc.returncode} ({log_path.name})", flush=True)
     if check and proc.returncode != 0:
@@ -3361,7 +3363,7 @@ puts "PLACE_SS_WNS: [sta::worst_slack -corner ss -max]"
             [str(OPENROAD), "-threads", str(threads), "-no_init", "-exit", str(tcl)],
             work,
             work / "02_stage_place.log",
-            timeout=1800,
+            timeout=5400,
         )
         stage_timings["place_s"] = round(dt, 2)
         place_meta = {
@@ -3416,7 +3418,7 @@ puts "CTS_FF_HOLD_WNS: [sta::worst_slack -corner ff -min]"
             [str(OPENROAD), "-threads", str(threads), "-no_init", "-exit", str(tcl)],
             work,
             work / "03_stage_cts.log",
-            timeout=1800,
+            timeout=5400,
         )
         stage_timings["cts_s"] = round(dt, 2)
         cts_meta = _parse_3corner_tag(proc.stdout, "POST_CTS")
@@ -3453,7 +3455,7 @@ puts "GRT_FF_HOLD_WNS: [sta::worst_slack -corner ff -min]"
             [str(OPENROAD), "-threads", str(threads), "-no_init", "-exit", str(tcl)],
             work,
             work / "04_stage_grt.log",
-            timeout=1800,
+            timeout=5400,
         )
         stage_timings["grt_s"] = round(dt, 2)
         grt_meta = _parse_3corner_tag(proc.stdout, "POST_GRT")
