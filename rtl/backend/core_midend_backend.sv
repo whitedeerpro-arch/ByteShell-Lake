@@ -85,13 +85,23 @@ module core_midend_backend #(
 
   // ==========================================================================
   // 1. Decode Stage (2-Wide Combinational + D/RN Pipeline Latch)
+  //    T1-13: Async-reset dec_v_q[1:0] ONLY; payloads use unreset dfxtp!
   // ==========================================================================
   dec_uop_t [1:0] dec_comb;
+  logic [1:0]     dec_v_q;
+  dec_uop_t [1:0] dec_pay_q;
   dec_uop_t [1:0] dec_q;
   logic [1:0]     dec_ready;
 
   core_decode #(.ENABLE_RVC(ENABLE_RVC)) u_dec0 (.pkt_i(ibuf_pkt_i[0]), .uop_o(dec_comb[0]));
   core_decode #(.ENABLE_RVC(ENABLE_RVC)) u_dec1 (.pkt_i(ibuf_pkt_i[1]), .uop_o(dec_comb[1]));
+
+  always_comb begin
+    dec_q[0]       = dec_pay_q[0];
+    dec_q[0].valid = dec_v_q[0];
+    dec_q[1]       = dec_pay_q[1];
+    dec_q[1].valid = dec_v_q[1];
+  end
 
   logic front_squash;
   assign front_squash = trap_flush_o.flush_valid || (br_redir_o.valid && br_redir_o.mispred);
@@ -99,10 +109,10 @@ module core_midend_backend #(
   always_comb begin
     if (front_squash) begin
       ibuf_ready_o = 2'b00;
-    end else if (!dec_q[0].valid || (dec_ready == 2'b11)) begin
+    end else if (!dec_v_q[0] || (dec_ready == 2'b11)) begin
       ibuf_ready_o = 2'b11;
     end else if (dec_ready == 2'b01) begin
-      ibuf_ready_o = dec_q[1].valid ? 2'b01 : 2'b11;
+      ibuf_ready_o = dec_v_q[1] ? 2'b01 : 2'b11;
     end else begin
       ibuf_ready_o = 2'b00;
     end
@@ -110,21 +120,36 @@ module core_midend_backend #(
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      dec_q[0] <= '0;
-      dec_q[1] <= '0;
+      dec_v_q <= 2'b00;
     end else if (front_squash) begin
-      dec_q[0].valid <= 1'b0;
-      dec_q[1].valid <= 1'b0;
-    end else if (!dec_q[0].valid || (dec_ready == 2'b11)) begin
-      dec_q[0] <= dec_comb[0];
-      dec_q[1] <= dec_comb[1];
+      dec_v_q <= 2'b00;
+    end else if (!dec_v_q[0] || (dec_ready == 2'b11)) begin
+      dec_v_q[0] <= dec_comb[0].valid;
+      dec_v_q[1] <= dec_comb[1].valid;
     end else if (dec_ready == 2'b01) begin
-      if (dec_q[1].valid) begin
-        dec_q[0] <= dec_q[1];
-        dec_q[1] <= dec_comb[0];
+      if (dec_v_q[1]) begin
+        dec_v_q[0] <= 1'b1;
+        dec_v_q[1] <= dec_comb[0].valid;
       end else begin
-        dec_q[0] <= dec_comb[0];
-        dec_q[1] <= dec_comb[1];
+        dec_v_q[0] <= dec_comb[0].valid;
+        dec_v_q[1] <= dec_comb[1].valid;
+      end
+    end
+  end
+
+  always_ff @(posedge clk_i) begin
+    if (!front_squash) begin
+      if (!dec_v_q[0] || (dec_ready == 2'b11)) begin
+        if (dec_comb[0].valid) dec_pay_q[0] <= dec_comb[0];
+        if (dec_comb[1].valid) dec_pay_q[1] <= dec_comb[1];
+      end else if (dec_ready == 2'b01) begin
+        if (dec_v_q[1]) begin
+          dec_pay_q[0] <= dec_pay_q[1];
+          if (dec_comb[0].valid) dec_pay_q[1] <= dec_comb[0];
+        end else begin
+          if (dec_comb[0].valid) dec_pay_q[0] <= dec_comb[0];
+          if (dec_comb[1].valid) dec_pay_q[1] <= dec_comb[1];
+        end
       end
     end
   end
@@ -135,6 +160,7 @@ module core_midend_backend #(
   logic [CORE_ROB_W:0]          rob_free_cnt;
   logic [CORE_ROB_W-1:0]        rob_tail_idx;
   logic [CORE_IQ_W:0]           iq0_free_cnt, iq1_free_cnt, iqm_free_cnt;
+  logic                         iq0_ge1, iq0_ge2, iq1_ge1, iq1_ge2, iqm_ge1, iqm_ge2;
   logic [1:0]                   disp_valid;
   rn_uop_t [1:0]                disp_uop;
   logic [1:0][31:0]             disp_raw_inst;
@@ -156,9 +182,12 @@ module core_midend_backend #(
     .dec_ready_o     (dec_ready),
     .rob_free_cnt_i  (rob_free_cnt),
     .rob_tail_i      (rob_tail_idx),
-    .iq0_free_cnt_i  (iq0_free_cnt),
-    .iq1_free_cnt_i  (iq1_free_cnt),
-    .iqm_free_cnt_i  (iqm_free_cnt),
+    .iq0_ge1_i       (iq0_ge1),
+    .iq0_ge2_i       (iq0_ge2),
+    .iq1_ge1_i       (iq1_ge1),
+    .iq1_ge2_i       (iq1_ge2),
+    .iqm_ge1_i       (iqm_ge1),
+    .iqm_ge2_i       (iqm_ge2),
     .lq_free_cnt_i   (lq_free_cnt_i),
     .sq_free_cnt_i   (sq_free_cnt_i),
     .alloc_lq_idx_i  (alloc_lq_idx_i),
@@ -196,21 +225,42 @@ module core_midend_backend #(
   logic    mdu_busy, mdu_div_almost_done;
   logic    iq1_issue_ready;
 
-  // Gate IQ_ALU1 serial ops until SQ drains so FENCE/CSR/SFENCE see clean memory state
+  // T1-13: Split async-reset valid bits from unreset dfxtp payloads for RF & EX latches
+  logic    rf0_v_q, rf1_v_q, rfm_v_q;
+  rn_uop_t rf0_pay_q, rf1_pay_q, rfm_pay_q;
   rn_uop_t rf0_uop_q, rf1_uop_q, rfm_uop_q;
+
+  logic    ex0_v_q, ex1_v_q, ex2_v_q;
+  rn_uop_t ex0_pay_q, ex1_pay_q, ex2_pay_q;
   rn_uop_t ex0_uop_q, ex1_uop_q, ex2_uop_q;
+
+  always_comb begin
+    rf0_uop_q       = rf0_pay_q;
+    rf0_uop_q.valid = rf0_v_q;
+    rf1_uop_q       = rf1_pay_q;
+    rf1_uop_q.valid = rf1_v_q;
+    rfm_uop_q       = rfm_pay_q;
+    rfm_uop_q.valid = rfm_v_q;
+    ex0_uop_q       = ex0_pay_q;
+    ex0_uop_q.valid = ex0_v_q;
+    ex1_uop_q       = ex1_pay_q;
+    ex1_uop_q.valid = ex1_v_q;
+    ex2_uop_q       = ex2_pay_q;
+    ex2_uop_q.valid = ex2_v_q;
+  end
+
   logic    ex2_ready, rfm_ready;
 
-  assign ex2_ready = !ex2_uop_q.valid || mem_iss_ready_i;
-  assign rfm_ready = !rfm_uop_q.valid || ex2_ready;
+  assign ex2_ready = !ex2_v_q || mem_iss_ready_i;
+  assign rfm_ready = !rfm_v_q || ex2_ready;
 
-  assign iq1_issue_ready = !(rf1_uop_q.valid && (rf1_uop_q.fu_cat == FU_MDU)) &&
-                           !(ex1_uop_q.valid && (ex1_uop_q.fu_cat == FU_MDU)) &&
+  assign iq1_issue_ready = !(rf1_v_q && (rf1_pay_q.fu_cat == FU_MDU)) &&
+                           !(ex1_v_q && (ex1_pay_q.fu_cat == FU_MDU)) &&
                            !mdu_div_almost_done &&
-                           !(rf1_uop_q.valid && rf1_uop_q.is_serial) &&
-                           !(ex1_uop_q.valid && ex1_uop_q.is_serial);
+                           !(rf1_v_q && rf1_pay_q.is_serial) &&
+                           !(ex1_v_q && ex1_pay_q.is_serial);
 
-  core_iq #(.DEPTH(CORE_IQ_ENTRIES)) u_iq_alu0 (
+  core_iq #(.DEPTH(CORE_IQ_ENTRIES), .IQ_KIND(0)) u_iq_alu0 (
     .clk_i          (clk_i),
     .rst_ni         (rst_ni),
     .br_redir_i     (br_redir_o),
@@ -218,6 +268,8 @@ module core_midend_backend #(
     .enq_valid_i    (iq0_enq_v),
     .enq_uop_i      (disp_uop),
     .free_cnt_o     (iq0_free_cnt),
+    .free_ge1_o     (iq0_ge1),
+    .free_ge2_o     (iq0_ge2),
     .wkp_valid_i    (wkp_valid),
     .wkp_pd_i       (wkp_pd),
     .rob_head_idx_i (rob_head_idx_o),
@@ -228,7 +280,7 @@ module core_midend_backend #(
     .iss_uop_o      (iss0_uop)
   );
 
-  core_iq #(.DEPTH(CORE_IQ_ENTRIES)) u_iq_alu1 (
+  core_iq #(.DEPTH(CORE_IQ_ENTRIES), .IQ_KIND(1)) u_iq_alu1 (
     .clk_i          (clk_i),
     .rst_ni         (rst_ni),
     .br_redir_i     (br_redir_o),
@@ -236,6 +288,8 @@ module core_midend_backend #(
     .enq_valid_i    (iq1_enq_v),
     .enq_uop_i      (disp_uop),
     .free_cnt_o     (iq1_free_cnt),
+    .free_ge1_o     (iq1_ge1),
+    .free_ge2_o     (iq1_ge2),
     .wkp_valid_i    (wkp_valid),
     .wkp_pd_i       (wkp_pd),
     .rob_head_idx_i (rob_head_idx_o),
@@ -246,7 +300,7 @@ module core_midend_backend #(
     .iss_uop_o      (iss1_uop)
   );
 
-  core_iq #(.DEPTH(CORE_IQ_ENTRIES), .SERIAL_BARRIER(1'b1)) u_iq_mem (
+  core_iq #(.DEPTH(CORE_IQ_ENTRIES), .SERIAL_BARRIER(1'b1), .IQ_KIND(2)) u_iq_mem (
     .clk_i          (clk_i),
     .rst_ni         (rst_ni),
     .br_redir_i     (br_redir_o),
@@ -254,13 +308,15 @@ module core_midend_backend #(
     .enq_valid_i    (iqm_enq_v),
     .enq_uop_i      (disp_uop),
     .free_cnt_o     (iqm_free_cnt),
+    .free_ge1_o     (iqm_ge1),
+    .free_ge2_o     (iqm_ge2),
     .wkp_valid_i    (wkp_valid),
     .wkp_pd_i       (wkp_pd),
     .rob_head_idx_i (rob_head_idx_o),
     .serial_allow_i (sq_empty_i),
     .issue_ready_i  (rfm_ready &&
-                     !(rfm_uop_q.valid && rfm_uop_q.is_serial) &&
-                     !(ex2_uop_q.valid && ex2_uop_q.is_serial)),
+                     !(rfm_v_q && rfm_pay_q.is_serial) &&
+                     !(ex2_v_q && ex2_pay_q.is_serial)),
     .mdu_busy_i     (1'b0),
     .iss_valid_o    (issm_v),
     .iss_uop_o      (issm_uop)
@@ -272,36 +328,45 @@ module core_midend_backend #(
   logic rf0_killed, rf1_killed, rfm_killed, ex2_killed;
   assign rf0_killed = trap_flush_o.flush_valid ||
                       (br_redir_o.valid && br_redir_o.mispred &&
-                       ((rf0_uop_q.br_dep_mask & br_redir_o.chkpt_mask) != 4'b0000));
+                       ((rf0_pay_q.br_dep_mask & br_redir_o.chkpt_mask) != 4'b0000));
   assign rf1_killed = trap_flush_o.flush_valid ||
                       (br_redir_o.valid && br_redir_o.mispred &&
-                       ((rf1_uop_q.br_dep_mask & br_redir_o.chkpt_mask) != 4'b0000));
+                       ((rf1_pay_q.br_dep_mask & br_redir_o.chkpt_mask) != 4'b0000));
   assign rfm_killed = trap_flush_o.flush_valid ||
                       (br_redir_o.valid && br_redir_o.mispred &&
-                       ((rfm_uop_q.br_dep_mask & br_redir_o.chkpt_mask) != 4'b0000));
+                       ((rfm_pay_q.br_dep_mask & br_redir_o.chkpt_mask) != 4'b0000));
   assign ex2_killed = trap_flush_o.flush_valid ||
                       (br_redir_o.valid && br_redir_o.mispred &&
-                       ((ex2_uop_q.br_dep_mask & br_redir_o.chkpt_mask) != 4'b0000));
+                       ((ex2_pay_q.br_dep_mask & br_redir_o.chkpt_mask) != 4'b0000));
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      rf0_uop_q         <= '0;
-      rf1_uop_q         <= '0;
-      rfm_uop_q         <= '0;
+      rf0_v_q <= 1'b0;
+      rf1_v_q <= 1'b0;
+      rfm_v_q <= 1'b0;
     end else if (trap_flush_o.flush_valid) begin
-      rf0_uop_q.valid   <= 1'b0;
-      rf1_uop_q.valid   <= 1'b0;
-      rfm_uop_q.valid   <= 1'b0;
+      rf0_v_q <= 1'b0;
+      rf1_v_q <= 1'b0;
+      rfm_v_q <= 1'b0;
     end else begin
-      rf0_uop_q <= iss0_v ? iss0_uop : '0;
-      rf1_uop_q <= iss1_v ? iss1_uop : '0;
+      rf0_v_q <= iss0_v;
+      rf1_v_q <= iss1_v;
       if (rfm_ready) begin
-        rfm_uop_q <= issm_v ? issm_uop : '0;
+        rfm_v_q <= issm_v;
       end else if (rfm_killed) begin
-        rfm_uop_q.valid <= 1'b0;
-      end else if (rfm_uop_q.valid && br_redir_o.valid && !br_redir_o.mispred) begin
-        // Clear resolved checkpoint bit while held in RF so a recycled chkpt_id cannot false-kill!
-        rfm_uop_q.br_dep_mask <= rfm_uop_q.br_dep_mask & ~br_redir_o.chkpt_mask;
+        rfm_v_q <= 1'b0;
+      end
+    end
+  end
+
+  always_ff @(posedge clk_i) begin
+    if (!trap_flush_o.flush_valid) begin
+      if (iss0_v) rf0_pay_q <= iss0_uop;
+      if (iss1_v) rf1_pay_q <= iss1_uop;
+      if (rfm_ready) begin
+        if (issm_v) rfm_pay_q <= issm_uop;
+      end else if (rfm_v_q && !rfm_killed && br_redir_o.valid && !br_redir_o.mispred) begin
+        rfm_pay_q.br_dep_mask <= rfm_pay_q.br_dep_mask & ~br_redir_o.chkpt_mask;
       end
     end
   end
@@ -372,44 +437,47 @@ module core_midend_backend #(
   logic [31:0] ex1_rs1_q, ex1_rs2_q, ex1_pc_q;
   logic [31:0] ex2_rs1_q, ex2_rs2_q;
 
+  // T1-13: Async-reset ex*_v_q ONLY; ex*_pay_q use unreset dfxtp!
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      ex0_uop_q <= '0;
-      ex1_uop_q <= '0;
-      ex2_uop_q <= '0;
+      ex0_v_q <= 1'b0;
+      ex1_v_q <= 1'b0;
+      ex2_v_q <= 1'b0;
     end else if (trap_flush_o.flush_valid) begin
-      ex0_uop_q.valid <= 1'b0;
-      ex1_uop_q.valid <= 1'b0;
-      ex2_uop_q.valid <= 1'b0;
+      ex0_v_q <= 1'b0;
+      ex1_v_q <= 1'b0;
+      ex2_v_q <= 1'b0;
     end else begin
-      if (rf0_uop_q.valid && !rf0_killed) begin
-        ex0_uop_q <= rf0_uop_q;
-        if (br_redir_o.valid && !br_redir_o.mispred)
-          ex0_uop_q.br_dep_mask <= rf0_uop_q.br_dep_mask & ~br_redir_o.chkpt_mask;
-      end else begin
-        ex0_uop_q.valid <= 1'b0;
-      end
-
-      if (rf1_uop_q.valid && !rf1_killed) begin
-        ex1_uop_q <= rf1_uop_q;
-        if (br_redir_o.valid && !br_redir_o.mispred)
-          ex1_uop_q.br_dep_mask <= rf1_uop_q.br_dep_mask & ~br_redir_o.chkpt_mask;
-      end else begin
-        ex1_uop_q.valid <= 1'b0;
-      end
-
+      ex0_v_q <= rf0_v_q && !rf0_killed;
+      ex1_v_q <= rf1_v_q && !rf1_killed;
       if (ex2_ready) begin
-        if (rfm_uop_q.valid && !rfm_killed) begin
-          ex2_uop_q <= rfm_uop_q;
-          if (br_redir_o.valid && !br_redir_o.mispred)
-            ex2_uop_q.br_dep_mask <= rfm_uop_q.br_dep_mask & ~br_redir_o.chkpt_mask;
-        end else begin
-          ex2_uop_q.valid <= 1'b0;
-        end
+        ex2_v_q <= rfm_v_q && !rfm_killed;
       end else if (ex2_killed) begin
-        ex2_uop_q.valid <= 1'b0;
-      end else if (ex2_uop_q.valid && br_redir_o.valid && !br_redir_o.mispred) begin
-        ex2_uop_q.br_dep_mask <= ex2_uop_q.br_dep_mask & ~br_redir_o.chkpt_mask;
+        ex2_v_q <= 1'b0;
+      end
+    end
+  end
+
+  always_ff @(posedge clk_i) begin
+    if (!trap_flush_o.flush_valid) begin
+      if (rf0_v_q && !rf0_killed) begin
+        ex0_pay_q <= rf0_pay_q;
+        if (br_redir_o.valid && !br_redir_o.mispred)
+          ex0_pay_q.br_dep_mask <= rf0_pay_q.br_dep_mask & ~br_redir_o.chkpt_mask;
+      end
+      if (rf1_v_q && !rf1_killed) begin
+        ex1_pay_q <= rf1_pay_q;
+        if (br_redir_o.valid && !br_redir_o.mispred)
+          ex1_pay_q.br_dep_mask <= rf1_pay_q.br_dep_mask & ~br_redir_o.chkpt_mask;
+      end
+      if (ex2_ready) begin
+        if (rfm_v_q && !rfm_killed) begin
+          ex2_pay_q <= rfm_pay_q;
+          if (br_redir_o.valid && !br_redir_o.mispred)
+            ex2_pay_q.br_dep_mask <= rfm_pay_q.br_dep_mask & ~br_redir_o.chkpt_mask;
+        end
+      end else if (ex2_v_q && !ex2_killed && br_redir_o.valid && !br_redir_o.mispred) begin
+        ex2_pay_q.br_dep_mask <= ex2_pay_q.br_dep_mask & ~br_redir_o.chkpt_mask;
       end
     end
   end
@@ -450,18 +518,27 @@ module core_midend_backend #(
                             ex2_uop_q.br_dep_mask;
   end
 
-  // Slot 0: ALU0 + BRU (1-cycle registered br_redir_q — XiangShan RedirectGenerator stage!)
+  // Slot 0: ALU0 + BRU (1-cycle registered br_redir_q; T1-13 async-reset valid/mispred only!)
   logic [31:0] alu0_res, bru_link_val, bru_misalign_tval;
   logic        bru_misalign_exc;
   logic        ex0_is_bru;
   logic        ex0_killed;
   br_redir_t   bru_redir_comb;
+  logic        br_redir_valid_q;
+  logic        br_redir_mispred_q;
+  br_redir_t   br_redir_pay_q;
   br_redir_t   br_redir_q;
 
-  assign ex0_is_bru = ex0_uop_q.valid && (ex0_uop_q.fu_cat == FU_BRU);
+  always_comb begin
+    br_redir_q         = br_redir_pay_q;
+    br_redir_q.valid   = br_redir_valid_q;
+    br_redir_q.mispred = br_redir_mispred_q;
+  end
+
+  assign ex0_is_bru = ex0_v_q && (ex0_pay_q.fu_cat == FU_BRU);
   assign ex0_killed = trap_flush_o.flush_valid ||
-                      (br_redir_q.valid && br_redir_q.mispred &&
-                       ((ex0_uop_q.br_dep_mask & br_redir_q.chkpt_mask) != 4'b0000));
+                      (br_redir_valid_q && br_redir_mispred_q &&
+                       ((ex0_pay_q.br_dep_mask & br_redir_pay_q.chkpt_mask) != 4'b0000));
 
   core_alu u_alu0 (
     .op_i  (ex0_uop_q.sub_op),
@@ -494,15 +571,23 @@ module core_midend_backend #(
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      br_redir_q <= '0;
+      br_redir_valid_q   <= 1'b0;
+      br_redir_mispred_q <= 1'b0;
     end else if (trap_flush_o.flush_valid) begin
-      br_redir_q.valid   <= 1'b0;
-      br_redir_q.mispred <= 1'b0;
+      br_redir_valid_q   <= 1'b0;
+      br_redir_mispred_q <= 1'b0;
     end else if (bru_redir_comb.valid && !ex0_killed) begin
-      br_redir_q <= bru_redir_comb;
+      br_redir_valid_q   <= 1'b1;
+      br_redir_mispred_q <= bru_redir_comb.mispred;
     end else begin
-      br_redir_q.valid   <= 1'b0;
-      br_redir_q.mispred <= 1'b0;
+      br_redir_valid_q   <= 1'b0;
+      br_redir_mispred_q <= 1'b0;
+    end
+  end
+
+  always_ff @(posedge clk_i) begin
+    if (!trap_flush_o.flush_valid && bru_redir_comb.valid && !ex0_killed) begin
+      br_redir_pay_q <= bru_redir_comb;
     end
   end
 
@@ -608,7 +693,7 @@ module core_midend_backend #(
   logic                  sys_do_mret, sys_do_sret, sys_do_sfence, sys_do_fencei, sys_flush_next;
   logic [1:0]            sys_sfence_scope;
   logic [CORE_ASID_W-1:0] sys_sfence_asid;
-  logic [31:0]           sys_sfence_vaddr;
+  logic [19:0]           sys_sfence_vaddr;
 
   always_comb begin
     sys_exec_v       = 1'b0;
@@ -619,7 +704,7 @@ module core_midend_backend #(
     sys_flush_next   = 1'b0;
     sys_sfence_scope = ex1_uop_q.imm[1:0];
     sys_sfence_asid  = ex1_rs2_q[CORE_ASID_W-1:0];
-    sys_sfence_vaddr = ex1_rs1_q;
+    sys_sfence_vaddr = ex1_rs1_q[31:12];
 
     cdb_wb[1] = '0;
 

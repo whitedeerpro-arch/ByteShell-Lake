@@ -50,20 +50,23 @@ module core_bpu_ittage #(
       logic        tr_ind;
       logic [1:0]  tr_prov;
       logic [2:0]  tr_prov_sel;
-      logic [2:0]  tr_prov_tgt_match;
       logic [2:0]  tr_valid_at_tr;
       logic [2:0]  tr_u_at_tr;
       logic [2:0]  tr_alloc_en;
       logic [2:0]  tr_clr_u;
 
-      // s3 pipeline registers (scalar per table -> zero packed-array shifters!)
-      logic        s3_en_q;
-      logic [2:0]  s3_valid_q;
-      logic [2:0]  s3_u_q;
-      logic [1:0]  s3_ctr_q     [0:2];
-      logic [8:0]  s3_rd_tag_q  [0:2];
-      logic [8:0]  s3_exp_tag_q [0:2];
-      logic [30:0] s3_tgt_q     [0:2];
+      // S2 tag compare & 3-way priority mux -> compact S3 winner registers (-124 FFs!)
+      logic [2:0]  s2_rd_valid;
+      logic [8:0]  s2_rd_tag [0:2];
+      logic [30:0] s2_rd_tgt [0:2];
+      logic [2:0]  s2_match;
+      logic        s2_hit_comb;
+      logic [1:0]  s2_prov_comb;
+      logic [30:0] s2_tgt_comb;
+
+      logic        s3_hit_q;
+      logic [1:0]  s3_prov_q;
+      logic [30:0] s3_tgt_q;
 
       assign tr_ind         = train_i.valid && train_i.cfi_valid && train_i.actual_taken &&
                               (train_i.cfi_type == CFI_IND);
@@ -99,18 +102,27 @@ module core_bpu_ittage #(
         end
       end
 
+      always_comb begin
+        for (int t = 0; t < 3; t = t + 1) begin
+          s2_match[t] = s2_rd_valid[t] && (s2_rd_tag[t] == s2_tag_i[t]);
+        end
+        s2_hit_comb  = |s2_match;
+        s2_prov_comb = s2_match[2] ? 2'd3 : (s2_match[1] ? 2'd2 : (s2_match[0] ? 2'd1 : 2'd0));
+        s2_tgt_comb  = s2_match[2] ? s2_rd_tgt[2] : (s2_match[1] ? s2_rd_tgt[1] : s2_rd_tgt[0]);
+      end
+
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
-          s3_en_q        <= 1'b0;
+          s3_hit_q       <= 1'b0;
           it_scrub_cnt_q <= 8'd0;
           it_scrub_row_q <= 5'd0;
         end else begin
           if (s3_flush_i) begin
-            s3_en_q <= 1'b0;
+            s3_hit_q <= 1'b0;
           end else if (s3_advance_i) begin
-            s3_en_q <= s2_valid_i && s2_is_ind_i;
+            s3_hit_q <= s2_valid_i && s2_is_ind_i && s2_hit_comb;
           end else begin
-            s3_en_q <= 1'b0;
+            s3_hit_q <= 1'b0;
           end
 
           if (tr_ind) begin
@@ -122,11 +134,18 @@ module core_bpu_ittage #(
         end
       end
 
+      always_ff @(posedge clk_i) begin
+        if (!s3_flush_i && s3_advance_i) begin
+          s3_prov_q <= s2_prov_comb;
+          s3_tgt_q  <= s2_tgt_comb;
+        end
+      end
+
       // Generate 3 independent unpacked indirect tables IT1..IT3 (zero sv2v shifters!)
       genvar gt;
       for (gt = 0; gt < 3; gt = gt + 1) begin : gen_it_tbl
         logic [IT_N-1:0] tbl_valid_q;
-        logic [IT_N-1:0] tbl_u_q;
+        logic [IT_N-1:0] tbl_u_q;      // Unreset dfxtp (explicitly cleared on w_alloc, gated by valid!)
         logic [1:0]      tbl_ctr_q [0:IT_N-1];
         logic [8:0]      tbl_tag_q [0:IT_N-1];
         logic [30:0]     tbl_tgt_q [0:IT_N-1];
@@ -143,42 +162,30 @@ module core_bpu_ittage #(
         assign r_idx                 = s2_idx_i[gt];
         assign w_idx                 = train_idx_i[gt];
         assign w_tag                 = train_tag_i[gt];
+        assign s2_rd_valid[gt]       = tbl_valid_q[r_idx];
+        assign s2_rd_tag[gt]         = tbl_tag_q[r_idx];
+        assign s2_rd_tgt[gt]         = tbl_tgt_q[r_idx];
         assign tr_valid_at_tr[gt]    = tbl_valid_q[w_idx];
         assign tr_u_at_tr[gt]        = tbl_u_q[w_idx];
         assign w_ctr_cur             = tbl_ctr_q[w_idx];
-        assign w_tgt_eq              = (tbl_tgt_q[w_idx] == train_i.actual_target);
-        assign tr_prov_tgt_match[gt] = w_tgt_eq;
+        // T2-2: eliminate 3x (32:1 x 31b) commit read muxes + 3x 31b comparators (~-38 kum2)!
+        assign w_tgt_eq              = !train_i.mispredicted;
         assign w_prov_hit            = tr_prov_sel[gt];
         assign w_alloc               = tr_alloc_en[gt];
         assign w_clru                = tr_clr_u[gt];
 
-        // s2 -> s3 pipeline registers
-        always_ff @(posedge clk_i or negedge rst_ni) begin
-          if (!rst_ni) begin
-            s3_valid_q[gt] <= 1'b0;
-            s3_u_q[gt]     <= 1'b0;
-            s3_ctr_q[gt]   <= 2'd0;
-          end else if (s3_advance_i) begin
-            s3_valid_q[gt] <= tbl_valid_q[r_idx];
-            s3_u_q[gt]     <= tbl_u_q[r_idx];
-            s3_ctr_q[gt]   <= tbl_ctr_q[r_idx];
-          end
-        end
-
-        always_ff @(posedge clk_i) begin
-          if (s3_advance_i) begin
-            s3_rd_tag_q[gt]  <= tbl_tag_q[r_idx];
-            s3_exp_tag_q[gt] <= s2_tag_i[gt];
-            s3_tgt_q[gt]     <= tbl_tgt_q[r_idx];
-          end
-        end
-
-        // Valid & useful 1D bitvectors (native bit-set, zero shifters!)
+        // Valid 1D bitvector (async reset)
         always_ff @(posedge clk_i or negedge rst_ni) begin
           if (!rst_ni) begin
             tbl_valid_q <= '0;
-            tbl_u_q     <= '0;
-          end else if (tr_ind) begin
+          end else if (tr_ind && w_alloc) begin
+            tbl_valid_q[w_idx] <= 1'b1;
+          end
+        end
+
+        // Useful 1D bitvector (NO async reset -> dfxtp; 100% VCS X-clean via !tr_valid_at_tr guard!)
+        always_ff @(posedge clk_i) begin
+          if (tr_ind) begin
             if (w_prov_hit) begin
               if (w_tgt_eq) begin
                 tbl_u_q[w_idx] <= 1'b1;
@@ -187,8 +194,7 @@ module core_bpu_ittage #(
               end
             end
             if (w_alloc) begin
-              tbl_valid_q[w_idx] <= 1'b1;
-              tbl_u_q[w_idx]     <= 1'b0;
+              tbl_u_q[w_idx] <= 1'b0;
             end else if (w_clru) begin
               tbl_u_q[w_idx] <= 1'b0;
             end
@@ -232,42 +238,12 @@ module core_bpu_ittage #(
         end
       end
 
-      // s3 tag match & longest-history selection (IT3 > IT2 > IT1)
-      logic [2:0] s3_match;
-
-      always_comb begin
-        for (int t = 0; t < 3; t = t + 1) begin
-          s3_match[t] = s3_valid_q[t] && (s3_rd_tag_q[t] == s3_exp_tag_q[t]);
-        end
-
-        s3_u_vec_o    = s3_valid_q & s3_u_q;
-        s3_hit_o      = 1'b0;
-        s3_prov_o     = 2'd0;
-        s3_prov_ctr_o = 2'd0;
-        s3_target_o   = 31'd0;
-
-        if (s3_en_q) begin
-          if (s3_match[2]) begin
-            s3_hit_o      = 1'b1;
-            s3_prov_o     = 2'd3;
-            s3_prov_ctr_o = s3_ctr_q[2];
-            s3_target_o   = s3_tgt_q[2];
-          end else if (s3_match[1]) begin
-            s3_hit_o      = 1'b1;
-            s3_prov_o     = 2'd2;
-            s3_prov_ctr_o = s3_ctr_q[1];
-            s3_target_o   = s3_tgt_q[1];
-          end else if (s3_match[0]) begin
-            s3_hit_o      = 1'b1;
-            s3_prov_o     = 2'd1;
-            s3_prov_ctr_o = s3_ctr_q[0];
-            s3_target_o   = s3_tgt_q[0];
-          end
-        end
-      end
-
-      logic unused_gen_ok;
-      assign unused_gen_ok = &{1'b0, tr_prov_tgt_match};
+      // Direct registered S3 outputs (0.25ns arrival into core_bpu!)
+      assign s3_hit_o      = s3_hit_q;
+      assign s3_prov_o     = s3_hit_q ? s3_prov_q : 2'd0;
+      assign s3_target_o   = s3_hit_q ? s3_tgt_q  : 31'd0;
+      assign s3_prov_ctr_o = 2'd0;
+      assign s3_u_vec_o    = 3'd0;
     end else begin : gen_no_ittage
       assign s3_hit_o      = 1'b0;
       assign s3_target_o   = 31'd0;

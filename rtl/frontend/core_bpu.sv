@@ -534,12 +534,19 @@ module core_bpu #(
   // ==========================================================================
   // 7. s1 (B0) Fast 0-Bubble Prediction: uBTB + RAS (+ Bimodal in Lite mode)
   // ==========================================================================
+  logic [26:0] s1_pc_line_p1;
+  logic [30:0] s1_fall_thru_pc;
   logic        s1_fire;
   logic [30:0] s1_next_pc;
 
+  // Shared 27-bit cache-line incrementer (used by BOTH fall_thru_pc AND carry-select call_ret_pc!)
+  assign s1_pc_line_p1   = pc_q[30:4] + 27'd1;
+  assign s1_fall_thru_pc = (pc_q[3:1] >= 3'd6) ? {s1_pc_line_p1, 4'b0000} :
+                                                 {pc_q[30:4], pc_q[3:1] + 3'd2, 1'b0};
+
   always_comb begin
     s1_pred_o             = '0;
-    s1_pred_o.valid       = !ext_redir && !s3_override_o && !s2_override_o;
+    s1_pred_o.valid       = !ext_redir && !s3_override_o;
     s1_pred_o.start_pc    = pc_q;
     s1_pred_o.ras_tos     = ras_tos;
     s1_pred_o.ras_top_val = ras_top_val;
@@ -549,37 +556,32 @@ module core_bpu #(
     s1_pred_o.meta[53:39] = spec_phr_q[14:0];
     s1_pred_o.meta[58:54] = spec_br_cnt_q;
 
-    if (s1_ubtb_hit) begin
-      s1_pred_o.cfi_valid  = 1'b1;
-      s1_pred_o.cfi_offset = s1_ubtb_off;
-      s1_pred_o.cfi_is_rvc = s1_ubtb_rvc;
-      s1_pred_o.cfi_type   = s1_ubtb_type;
-      if (s1_ubtb_type == CFI_BR) begin
-        s1_pred_o.pred_taken  = (BPU_PROFILE == 0) ? s1_base_pred : s1_ubtb_taken;
-        s1_pred_o.pred_target = s1_ubtb_tgt;
-      end else if (s1_ubtb_type == CFI_RET) begin
-        s1_pred_o.pred_taken  = 1'b1;
-        s1_pred_o.pred_target = ras_top_val;
-      end else begin
-        s1_pred_o.pred_taken  = 1'b1;
-        s1_pred_o.pred_target = s1_ubtb_tgt;
-      end
+    s1_pred_o.cfi_valid  = s1_ubtb_hit;
+    s1_pred_o.cfi_offset = s1_ubtb_hit ? s1_ubtb_off : 2'd0;
+    s1_pred_o.cfi_is_rvc = s1_ubtb_hit ? s1_ubtb_rvc : 1'b0;
+    s1_pred_o.cfi_type   = s1_ubtb_hit ? s1_ubtb_type : CFI_NONE;
+
+    // Direct s1_pred_o.pred_taken decouples uBTB type decode from s1_next_pc -> TAGE SRAM csb1!
+    if (BPU_PROFILE != 0) begin
+      s1_pred_o.pred_taken = s1_ubtb_hit && s1_ubtb_taken;
     end else begin
-      s1_pred_o.cfi_valid   = 1'b0;
-      s1_pred_o.cfi_offset  = 2'd0;
-      s1_pred_o.cfi_is_rvc  = 1'b0;
-      s1_pred_o.cfi_type    = CFI_NONE;
-      s1_pred_o.pred_taken  = 1'b0;
-      s1_pred_o.pred_target = fall_thru_pc(pc_q[30:1]);
+      s1_pred_o.pred_taken = s1_ubtb_hit &&
+                             ((s1_ubtb_type == CFI_BR) ? s1_base_pred : 1'b1);
     end
 
-    s1_next_pc = s1_pred_o.pred_taken ? s1_pred_o.pred_target : fall_thru_pc(pc_q[30:1]);
+    if (s1_ubtb_hit) begin
+      s1_pred_o.pred_target = (s1_ubtb_type == CFI_RET) ? ras_top_val : s1_ubtb_tgt;
+    end else begin
+      s1_pred_o.pred_target = s1_fall_thru_pc;
+    end
+
+    s1_next_pc = s1_pred_o.pred_taken ? s1_pred_o.pred_target : s1_fall_thru_pc;
     s1_fire    = s1_pred_o.valid && ftq_ready_i;
   end
 
   // ==========================================================================
   // 8. Exact Redirect Arbitration & Next PC / Speculative History Mux
-  //    Priority: trap_flush > br_redir > ifu_redir > s3_override > s2_override > s1_fire
+  //    Priority: trap_flush > br_redir > ifu_redir > s3_override > s1_fire
   // ==========================================================================
   logic [4:0]            rec_delta_full;
   logic [3:0]            rec_delta;
@@ -605,7 +607,54 @@ module core_bpu #(
   assign rec_post_ghr   = {rec_pre_ghr[CORE_GHR_W-2:0], br_rec_taken_q};
   assign rec_post_phr   = {rec_pre_phr[CORE_PHR_W-2:0], br_phr_b};
 
+  // Precompute s1 folded-history next values & pre-XORed TAGE SRAM read indices in parallel with uBTB!
+  fh_bundle_t            s1_fh_nt;
+  fh_bundle_t            s1_fh_tk;
+  logic [3:0][6:0]       s1_idx_nt;
+  logic [3:0][6:0]       s1_idx_tk_ras;
+  logic [3:0][6:0]       s1_hist_tk_base;
+  logic [6:0]            s1_btb_pc_fold;
+  logic                  s1_btb_pb;
+  logic [3:0][6:0]       s1_idx_tk_btb;
+  logic [3:0][6:0]       s1_sram_rd_idx;
+
+  logic [30:0]           other_pc_next;
+  logic [CORE_PHR_W-1:0] other_phr_next;
+  fh_bundle_t            other_fh_next;
+  logic [3:0][6:0]       sram_rd_idx_other;
+
+  assign s1_fh_nt = fh_bundle_step(spec_fh_q, spec_ghr_q[7], spec_ghr_q[15],
+                                   spec_ghr_q[35], spec_ghr_q[39], spec_ghr_q[79], 1'b0);
+  assign s1_fh_tk = fh_bundle_step(spec_fh_q, spec_ghr_q[7], spec_ghr_q[15],
+                                   spec_ghr_q[35], spec_ghr_q[39], spec_ghr_q[79], 1'b1);
+
+  assign s1_idx_nt     = calc_tage_idx(s1_fall_thru_pc[13:0], s1_fh_nt.i8, s1_fh_nt.i16,
+                                       s1_fh_nt.i36, s1_fh_nt.i80, {spec_phr_q[CORE_PHR_W-2:0], 1'b0});
+  assign s1_idx_tk_ras = calc_tage_idx(ras_top_val[13:0], s1_fh_tk.i8, s1_fh_tk.i16,
+                                       s1_fh_tk.i36, s1_fh_tk.i80,
+                                       {spec_phr_q[CORE_PHR_W-2:0], ras_top_val[1] ^ ras_top_val[4]});
+
+  assign s1_hist_tk_base[0] = s1_fh_tk.i8  ^ {spec_phr_q[5:0], 1'b0};
+  assign s1_hist_tk_base[1] = s1_fh_tk.i16 ^ spec_phr_q[12:6];
+  assign s1_hist_tk_base[2] = s1_fh_tk.i36 ^ spec_phr_q[8:2];
+  assign s1_hist_tk_base[3] = s1_fh_tk.i80 ^ spec_phr_q[14:8];
+
+  assign s1_btb_pc_fold   = s1_ubtb_tgt[6:0] ^ s1_ubtb_tgt[13:7];
+  assign s1_btb_pb        = s1_ubtb_tgt[1] ^ s1_ubtb_tgt[4];
+  assign s1_idx_tk_btb[0] = s1_btb_pc_fold ^ s1_hist_tk_base[0] ^ {6'd0, s1_btb_pb};
+  assign s1_idx_tk_btb[1] = s1_btb_pc_fold ^ s1_hist_tk_base[1];
+  assign s1_idx_tk_btb[2] = s1_btb_pc_fold ^ s1_hist_tk_base[2];
+  assign s1_idx_tk_btb[3] = s1_btb_pc_fold ^ s1_hist_tk_base[3];
+
+  assign s1_sram_rd_idx   = s1_pred_o.pred_taken
+                            ? ((s1_ubtb_type == CFI_RET) ? s1_idx_tk_ras : s1_idx_tk_btb)
+                            : s1_idx_nt;
+
   always_comb begin
+    other_pc_next    = pc_q;
+    other_phr_next   = spec_phr_q;
+    other_fh_next    = spec_fh_q;
+
     pc_next          = pc_q;
     spec_ghr_next    = spec_ghr_q;
     spec_phr_next    = spec_phr_q;
@@ -615,18 +664,27 @@ module core_bpu #(
     if (do_trap_raw || do_br_redir_raw || do_ifu_raw) begin
       // Cycle 0 of external redirect: stall fetch 1 cycle while target/history latches cleanly
     end else if (do_trap_rec) begin
+      other_pc_next    = rec_pc_q;
+      other_phr_next   = arch_phr_next;
+      other_fh_next    = arch_fh_next;
       pc_next          = rec_pc_q;
       spec_ghr_next    = arch_ghr_next;
       spec_phr_next    = arch_phr_next;
       spec_fh_next     = arch_fh_next;
       spec_br_cnt_next = arch_br_cnt_next;
     end else if (do_br_redir) begin
+      other_pc_next    = br_tgt_hw;
+      other_phr_next   = rec_post_phr;
+      other_fh_next    = fh_from_ghr(rec_post_ghr);
       pc_next          = br_tgt_hw;
       spec_ghr_next    = rec_post_ghr;
       spec_phr_next    = rec_post_phr;
-      spec_fh_next     = fh_from_ghr(rec_post_ghr);
+      spec_fh_next     = other_fh_next;
       spec_br_cnt_next = br_rec_meta_hist_q[34:30] + 5'd1;
     end else if (do_ifu_rec) begin
+      other_pc_next    = rec_pc_q;
+      other_phr_next   = spec_phr_q;
+      other_fh_next    = spec_fh_q;
       pc_next          = rec_pc_q;
       // Keep spec history consistent (next br_redir/trap_flush snaps exact if cold-miss shifted)
       spec_ghr_next    = spec_ghr_q;
@@ -636,12 +694,15 @@ module core_bpu #(
     end else if (s3_override_o) begin
       logic s3_pb;
       s3_pb            = phr_in_bit(s3_final_taken, s3_final_tgt[4], s3_final_tgt[1]);
-      pc_next          = s3_next_pc;
-      spec_ghr_next    = {s3_pre_ghr_q[CORE_GHR_W-2:0], s3_final_taken};
-      spec_phr_next    = {s3_pre_phr_q[CORE_PHR_W-2:0], s3_pb};
-      spec_fh_next     = fh_bundle_step(s3_pre_fh_q, s3_pre_ghr_q[7], s3_pre_ghr_q[15],
+      other_pc_next    = s3_next_pc;
+      other_phr_next   = {s3_pre_phr_q[CORE_PHR_W-2:0], s3_pb};
+      other_fh_next    = fh_bundle_step(s3_pre_fh_q, s3_pre_ghr_q[7], s3_pre_ghr_q[15],
                                         s3_pre_ghr_q[35], s3_pre_ghr_q[39], s3_pre_ghr_q[79],
                                         s3_final_taken);
+      pc_next          = s3_next_pc;
+      spec_ghr_next    = {s3_pre_ghr_q[CORE_GHR_W-2:0], s3_final_taken};
+      spec_phr_next    = other_phr_next;
+      spec_fh_next     = other_fh_next;
       spec_br_cnt_next = s3_pre_br_cnt_q + 5'd1;
     end else if (s1_fire) begin
       logic s1_pb;
@@ -650,16 +711,15 @@ module core_bpu #(
       pc_next          = s1_next_pc;
       spec_ghr_next    = {spec_ghr_q[CORE_GHR_W-2:0], s1_pred_o.pred_taken};
       spec_phr_next    = {spec_phr_q[CORE_PHR_W-2:0], s1_pb};
-      spec_fh_next     = fh_bundle_step(spec_fh_q, spec_ghr_q[7], spec_ghr_q[15],
-                                        spec_ghr_q[35], spec_ghr_q[39], spec_ghr_q[79],
-                                        s1_pred_o.pred_taken);
+      spec_fh_next     = s1_pred_o.pred_taken ? s1_fh_tk : s1_fh_nt;
       spec_br_cnt_next = spec_br_cnt_q + 5'd1;
     end
   end
 
-  // Hash calculations (all O(1) XORs using folded history CSRs; s2_tage_tag pre-registered in S1!)
-  assign sram_rd_idx = calc_tage_idx(pc_next[13:0], spec_fh_next.i8, spec_fh_next.i16,
-                                     spec_fh_next.i36, spec_fh_next.i80, spec_phr_next);
+  // Hash calculations (s1_fire uses pre-XORed indices parallel with uBTB -> cuts TAGE SRAM csb1!)
+  assign sram_rd_idx_other = calc_tage_idx(other_pc_next[13:0], other_fh_next.i8, other_fh_next.i16,
+                                           other_fh_next.i36, other_fh_next.i80, other_phr_next);
+  assign sram_rd_idx       = s1_fire ? s1_sram_rd_idx : sram_rd_idx_other;
   assign s2_tage_tag = s2_tage_tag_q;
   assign tr_tage_idx = calc_tage_idx(train_i.start_pc[13:0], arch_fh_q.i8, arch_fh_q.i16,
                                      arch_fh_q.i36, arch_fh_q.i80, arch_phr_q);
@@ -696,7 +756,6 @@ module core_bpu #(
       trap_rec_pend_q <= 1'b0;
       br_rec_pend_q   <= 1'b0;
       ifu_rec_pend_q  <= 1'b0;
-      rec_pc_q        <= RESET_PC[31:1];
     end else begin
       pc_q           <= pc_next;
       arch_ghr_q     <= arch_ghr_next;
@@ -711,7 +770,6 @@ module core_bpu #(
         trap_rec_pend_q <= 1'b1;
         br_rec_pend_q   <= 1'b0;
         ifu_rec_pend_q  <= 1'b0;
-        rec_pc_q        <= trap_flush_i.flush_pc[31:1];
       end else if (do_br_redir_raw) begin
         trap_rec_pend_q <= 1'b0;
         br_rec_pend_q   <= 1'b1;
@@ -720,7 +778,6 @@ module core_bpu #(
         trap_rec_pend_q <= 1'b0;
         br_rec_pend_q   <= 1'b0;
         ifu_rec_pend_q  <= 1'b1;
-        rec_pc_q        <= ifu_redir_pc_i[31:1];
       end else begin
         trap_rec_pend_q <= 1'b0;
         br_rec_pend_q   <= 1'b0;
@@ -729,7 +786,7 @@ module core_bpu #(
 
       if (BPU_PROFILE != 0) begin
         // s1 -> s2 valid
-        if (ext_redir || s3_override_o || s2_override_o) begin
+        if (ext_redir || s3_override_o) begin
           s2_valid_q <= 1'b0;
         end else begin
           s2_valid_q <= s1_fire;
@@ -752,6 +809,11 @@ module core_bpu #(
 
   // Pipeline data registers (no async reset -> compact dfxtp_2)
   always_ff @(posedge clk_i) begin
+    if (do_trap_raw) begin
+      rec_pc_q <= trap_flush_i.flush_pc[31:1];
+    end else if (do_ifu_raw) begin
+      rec_pc_q <= ifu_redir_pc_i[31:1];
+    end
     if (do_br_redir_raw) begin
       br_rec_tgt_hw_q    <= br_redir_i.target_pc[31:1];
       br_rec_taken_q     <= br_redir_i.actual_taken;
@@ -810,10 +872,9 @@ module core_bpu #(
 
   logic        s1_ras_push;
   logic        s1_ras_pop;
+  logic [2:0]  s1_call_delta;
+  logic [4:0]  s1_call_lo_sum;
   logic [30:0] s1_ras_push_pc;
-  logic        s2_ras_push;
-  logic        s2_ras_pop;
-  logic [30:0] s2_ras_push_pc;
   logic        s3_ras_push;
   logic        s3_ras_pop;
   logic [30:0] s3_ras_push_pc;
@@ -822,11 +883,10 @@ module core_bpu #(
                           (s1_pred_o.cfi_type == CFI_CALL);
   assign s1_ras_pop     = s1_fire && s1_pred_o.cfi_valid && s1_pred_o.pred_taken &&
                           (s1_pred_o.cfi_type == CFI_RET);
-  assign s1_ras_push_pc = call_ret_pc(s1_pred_o.start_pc, s1_pred_o.cfi_offset, s1_pred_o.cfi_is_rvc);
-
-  assign s2_ras_push    = s2_cfi_valid && s2_final_taken && (s2_cfi_type == CFI_CALL);
-  assign s2_ras_pop     = s2_cfi_valid && s2_final_taken && (s2_cfi_type == CFI_RET);
-  assign s2_ras_push_pc = call_ret_pc(s2_s1_pred_q.start_pc, s2_cfi_off, s2_cfi_rvc);
+  // Carry-select call_ret_pc sharing s1_pc_line_p1 (4-bit adder + 2:1 mux vs 31-bit ripple adder!)
+  assign s1_call_delta  = {1'b0, s1_pred_o.cfi_offset} + (s1_pred_o.cfi_is_rvc ? 3'd1 : 3'd2);
+  assign s1_call_lo_sum = {1'b0, pc_q[3:0]} + {2'b00, s1_call_delta};
+  assign s1_ras_push_pc = {(s1_call_lo_sum[4] ? s1_pc_line_p1 : pc_q[30:4]), s1_call_lo_sum[3:0]};
 
   assign s3_ras_push    = s3_s2_pred_q.cfi_valid && s3_final_taken &&
                           (s3_s2_pred_q.cfi_type == CFI_CALL);
@@ -843,12 +903,12 @@ module core_bpu #(
     .s1_push_i               (s1_ras_push),
     .s1_push_pc_i            (s1_ras_push_pc),
     .s1_pop_i                (s1_ras_pop),
-    .s2_ovr_i                (s2_override_o),
-    .s2_pre_tos_i            (s2_s1_pred_q.ras_tos),
-    .s2_pre_top_i            (s2_s1_pred_q.ras_top_val),
-    .s2_push_i               (s2_ras_push),
-    .s2_push_pc_i            (s2_ras_push_pc),
-    .s2_pop_i                (s2_ras_pop),
+    .s2_ovr_i                (1'b0),
+    .s2_pre_tos_i            (3'd0),
+    .s2_pre_top_i            (31'd0),
+    .s2_push_i               (1'b0),
+    .s2_push_pc_i            (31'd0),
+    .s2_pop_i                (1'b0),
     .s3_ovr_i                (s3_override_o),
     .s3_pre_tos_i            (s3_s2_pred_q.ras_tos),
     .s3_pre_top_i            (s3_s2_pred_q.ras_top_val),
@@ -937,12 +997,27 @@ module core_bpu #(
         $error("[core_bpu] FATAL: arch_fh_q drifted from fh_from_ghr(arch_ghr_q)!");
         $fatal(1);
       end
+      if (s1_fall_thru_pc !== fall_thru_pc(pc_q[30:1])) begin
+        $error("[core_bpu] FATAL: s1_fall_thru_pc mismatch!");
+        $fatal(1);
+      end
+      if (s1_ras_push_pc !== call_ret_pc(pc_q, s1_pred_o.cfi_offset, s1_pred_o.cfi_is_rvc)) begin
+        $error("[core_bpu] FATAL: s1_ras_push_pc mismatch!");
+        $fatal(1);
+      end
+      if (sram_rd_idx !== calc_tage_idx(pc_next[13:0], spec_fh_next.i8, spec_fh_next.i16,
+                                        spec_fh_next.i36, spec_fh_next.i80, spec_phr_next)) begin
+        $error("[core_bpu] FATAL: pre-XOR sram_rd_idx mismatch!");
+        $fatal(1);
+      end
     end
   end
 `endif
 
   logic unused_ok;
   assign unused_ok = &{1'b0, RESET_PC[0], ifu_redir_pc_i[0], s2_ftb_taken,
+                       s1_ubtb_tgt[30:14], ras_top_val[30:14],
+                       other_pc_next[30:14], s1_fall_thru_pc[30:14],
                        s3_pre_phr_q[15], rec_pre_ghr[79], rec_pre_phr[15],
                        rec_delta_full[4],
                        br_redir_i.chkpt_id, br_redir_i.chkpt_mask, br_redir_i.rob_idx,

@@ -109,7 +109,13 @@ module core_bpu_tage_scl #(
     end
   endgenerate
 
-  assign s1_base_pred_o = base_q[s1_pc_i[8:0]][1];
+  generate
+    if (BPU_PROFILE == 0) begin : gen_s1_base_rd
+      assign s1_base_pred_o = base_q[s1_pc_i[8:0]][1];
+    end else begin : gen_s1_base_tie
+      assign s1_base_pred_o = 1'b0;
+    end
+  endgenerate
 
   // ==========================================================================
   // 2. Full TAGE + Loop + SC (BPU_PROFILE == 1 only)
@@ -167,7 +173,7 @@ module core_bpu_tage_scl #(
       assign tr_alt_pred   = train_i.meta[6];
       assign tr_tage_pred  = train_i.meta[7];
       assign tr_u_vec      = train_i.meta[11:8];
-      assign tr_prov_pred  = train_i.meta[59];
+      assign tr_prov_pred  = tr_prov_ctr[2]; // Bit-identical to s2_tage_prov_pred_o (saves 16 FFs in FTQ)
       assign tr_upd_en     = tr_br && tr_s2_valid;
       assign tr_tage_wrong = (tr_tage_pred != train_i.actual_taken);
       assign do_scrub      = scrub_pend_q && !tr_upd_en;
@@ -419,54 +425,89 @@ module core_bpu_tage_scl #(
       logic [2:0]        loop_age_q      [0:LOOP_N-1];
       logic [LOOP_N-1:0] loop_dir_q;
 
+      logic [LOOP_N-1:0] s2_loop_match;
       logic              s2_loop_hit;
       logic [3:0]        s2_loop_hit_idx;
 
+      // Balanced 1-hot AND-OR CAM readout (eliminates 16-step serial loop & 15 dup 10b comparators!)
       always_comb begin
-        s2_loop_hit     = 1'b0;
-        s2_loop_hit_idx = 4'd0;
-        s2_loop_use_o   = 1'b0;
-        s2_loop_pred_o  = s2_tage_pred_o;
+        logic [2:0] conf_g [0:3];
+        logic [9:0] trip_g [0:3];
+        logic [9:0] spec_g [0:3];
+        logic [3:0] dir_g;
+        logic [2:0] s2_loop_conf;
+        logic [9:0] s2_loop_trip;
+        logic [9:0] s2_loop_spec;
+        logic       s2_loop_dir;
 
         for (int i = 0; i < LOOP_N; i = i + 1) begin
-          if (loop_valid_q[i] && (loop_tag_q[i] == s2_pc_i[9:0]) && !s2_loop_hit) begin
-            s2_loop_hit     = 1'b1;
-            s2_loop_hit_idx = i[3:0];
-            if ((loop_conf_q[i] >= 3'd4) && (loop_trip_cnt_q[i] >= 10'd4)) begin
-              s2_loop_use_o  = 1'b1;
-              s2_loop_pred_o = (loop_spec_cnt_q[i] == loop_trip_cnt_q[i]) ?
-                               ~loop_dir_q[i] : loop_dir_q[i];
-            end
-          end
+          s2_loop_match[i] = loop_valid_q[i] && (loop_tag_q[i] == s2_pc_i[9:0]);
         end
 
+        s2_loop_hit        = |s2_loop_match;
+        s2_loop_hit_idx[0] = |(s2_loop_match & 16'hAAAA);
+        s2_loop_hit_idx[1] = |(s2_loop_match & 16'hCCCC);
+        s2_loop_hit_idx[2] = |(s2_loop_match & 16'hF0F0);
+        s2_loop_hit_idx[3] = |(s2_loop_match & 16'hFF00);
+
+        for (int g = 0; g < 4; g = g + 1) begin
+          conf_g[g] = ({3{s2_loop_match[g*4+0]}}  & loop_conf_q[g*4+0])     |
+                      ({3{s2_loop_match[g*4+1]}}  & loop_conf_q[g*4+1])     |
+                      ({3{s2_loop_match[g*4+2]}}  & loop_conf_q[g*4+2])     |
+                      ({3{s2_loop_match[g*4+3]}}  & loop_conf_q[g*4+3]);
+          trip_g[g] = ({10{s2_loop_match[g*4+0]}} & loop_trip_cnt_q[g*4+0]) |
+                      ({10{s2_loop_match[g*4+1]}} & loop_trip_cnt_q[g*4+1]) |
+                      ({10{s2_loop_match[g*4+2]}} & loop_trip_cnt_q[g*4+2]) |
+                      ({10{s2_loop_match[g*4+3]}} & loop_trip_cnt_q[g*4+3]);
+          spec_g[g] = ({10{s2_loop_match[g*4+0]}} & loop_spec_cnt_q[g*4+0]) |
+                      ({10{s2_loop_match[g*4+1]}} & loop_spec_cnt_q[g*4+1]) |
+                      ({10{s2_loop_match[g*4+2]}} & loop_spec_cnt_q[g*4+2]) |
+                      ({10{s2_loop_match[g*4+3]}} & loop_spec_cnt_q[g*4+3]);
+          dir_g[g]  = (s2_loop_match[g*4+0] & loop_dir_q[g*4+0]) |
+                      (s2_loop_match[g*4+1] & loop_dir_q[g*4+1]) |
+                      (s2_loop_match[g*4+2] & loop_dir_q[g*4+2]) |
+                      (s2_loop_match[g*4+3] & loop_dir_q[g*4+3]);
+        end
+
+        s2_loop_conf   = (conf_g[0] | conf_g[1]) | (conf_g[2] | conf_g[3]);
+        s2_loop_trip   = (trip_g[0] | trip_g[1]) | (trip_g[2] | trip_g[3]);
+        s2_loop_spec   = (spec_g[0] | spec_g[1]) | (spec_g[2] | spec_g[3]);
+        s2_loop_dir    = |dir_g;
+
+        s2_loop_use_o  = s2_loop_hit && (s2_loop_conf >= 3'd4) && (s2_loop_trip >= 10'd4);
+        s2_loop_pred_o = s2_loop_use_o
+                         ? ((s2_loop_spec == s2_loop_trip) ? ~s2_loop_dir : s2_loop_dir)
+                         : s2_tage_pred_o;
         s2_pred_taken_o = s2_loop_use_o ? s2_loop_pred_o : s2_tage_pred_o;
       end
 
-      // Commit-time Loop CAM lookup & victim selection
-      logic        tr_loop_hit;
-      logic [3:0]  tr_loop_hit_idx;
-      logic        tr_loop_has_vic;
-      logic [3:0]  tr_loop_vic_idx;
-      logic        tr_loop_alloc;
-      logic        tr_loop_age_dec;
+      // Commit-time Loop CAM lookup & victim selection (flat 1-hot match encoder!)
+      logic [LOOP_N-1:0] tr_loop_match;
+      logic              tr_loop_hit;
+      logic [3:0]        tr_loop_hit_idx;
+      logic              tr_loop_has_vic;
+      logic [3:0]        tr_loop_vic_idx;
+      logic              tr_loop_alloc;
+      logic              tr_loop_age_dec;
 
       always_comb begin
-        tr_loop_hit     = 1'b0;
-        tr_loop_hit_idx = 4'd0;
         tr_loop_has_vic = 1'b0;
         tr_loop_vic_idx = 4'd0;
 
         for (int i = 0; i < LOOP_N; i = i + 1) begin
-          if (loop_valid_q[i] && (loop_tag_q[i] == train_i.start_pc[9:0]) && !tr_loop_hit) begin
-            tr_loop_hit     = 1'b1;
-            tr_loop_hit_idx = i[3:0];
-          end
+          tr_loop_match[i] = loop_valid_q[i] && (loop_tag_q[i] == train_i.start_pc[9:0]);
           if (!loop_valid_q[i] && !tr_loop_has_vic) begin
             tr_loop_has_vic = 1'b1;
             tr_loop_vic_idx = i[3:0];
           end
         end
+
+        tr_loop_hit        = |tr_loop_match;
+        tr_loop_hit_idx[0] = |(tr_loop_match & 16'hAAAA);
+        tr_loop_hit_idx[1] = |(tr_loop_match & 16'hCCCC);
+        tr_loop_hit_idx[2] = |(tr_loop_match & 16'hF0F0);
+        tr_loop_hit_idx[3] = |(tr_loop_match & 16'hFF00);
+
         if (!tr_loop_has_vic) begin
           for (int i = 0; i < LOOP_N; i = i + 1) begin
             if ((loop_age_q[i] == 3'd0) && !tr_loop_has_vic) begin
@@ -583,8 +624,11 @@ module core_bpu_tage_scl #(
 
       // ----------------------------------------------------------------------
       // 2D. Statistical Corrector (SC) in s3: 3 x 64 x 6-bit Signed GEHL Tables
-      //     Unpacked arrays + genvar -> zero sv2v shifters!
+      //     Valid-gated unreset dfxtp arrays (192 dfrtp valid bits vs 1,152 dfrtp!)
       // ----------------------------------------------------------------------
+      logic [SC_N-1:0]   sc_bias_valid_q;
+      logic [SC_N-1:0]   sc_g1_valid_q;
+      logic [SC_N-1:0]   sc_g2_valid_q;
       logic signed [5:0] sc_bias_q [0:SC_N-1];
       logic signed [5:0] sc_g1_q   [0:SC_N-1];
       logic signed [5:0] sc_g2_q   [0:SC_N-1];
@@ -596,11 +640,17 @@ module core_bpu_tage_scl #(
       logic [5:0]        s2_sc_b_idx;
       logic [5:0]        s2_sc_g1_idx;
       logic [5:0]        s2_sc_g2_idx;
+      logic signed [5:0] s2_sc_b_val;
+      logic signed [5:0] s2_sc_g1_val;
+      logic signed [5:0] s2_sc_g2_val;
       logic signed [6:0] s2_tage_w;
 
       assign s2_sc_b_idx  = {s2_pc_i[4:0], s2_tage_pred_o};
       assign s2_sc_g1_idx = s2_pc_i[5:0] ^ {2'b00, s2_ghr_lo_i[3:0]};
       assign s2_sc_g2_idx = s2_pc_i[5:0] ^ s2_ghr_lo_i[5:0] ^ s2_ghr_lo_i[11:6];
+      assign s2_sc_b_val  = sc_bias_valid_q[s2_sc_b_idx] ? sc_bias_q[s2_sc_b_idx] : 6'sd0;
+      assign s2_sc_g1_val = sc_g1_valid_q[s2_sc_g1_idx]  ? sc_g1_q[s2_sc_g1_idx]   : 6'sd0;
+      assign s2_sc_g2_val = sc_g2_valid_q[s2_sc_g2_idx]  ? sc_g2_q[s2_sc_g2_idx]   : 6'sd0;
 
       always_comb begin
         if (s2_tage_prov_o == 3'd0) begin
@@ -610,7 +660,7 @@ module core_bpu_tage_scl #(
         end
       end
 
-      // s3 pipeline registers for SC (pre-sum g1+g2 in s2 from 0.0ns PC/GHR -> cuts 2 carry chains in s3!)
+      // s3 pipeline registers for SC (only s3_sc_en_q needs async reset; 21b payload -> dfxtp!)
       logic              s3_sc_en_q;
       logic              s3_loop_use_q;
       logic              s3_tage_pred_q;
@@ -619,52 +669,128 @@ module core_bpu_tage_scl #(
       logic signed [6:0] s3_tage_w_q;
 
       logic signed [6:0] s2_sc_g12;
-      assign s2_sc_g12 = {sc_g1_q[s2_sc_g1_idx][5], sc_g1_q[s2_sc_g1_idx]} +
-                         {sc_g2_q[s2_sc_g2_idx][5], sc_g2_q[s2_sc_g2_idx]};
+      assign s2_sc_g12 = {s2_sc_g1_val[5], s2_sc_g1_val} +
+                         {s2_sc_g2_val[5], s2_sc_g2_val};
 
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
-          s3_sc_en_q     <= 1'b0;
-          s3_loop_use_q  <= 1'b0;
-          s3_tage_pred_q <= 1'b0;
-          s3_sc_b_q      <= 6'sd0;
-          s3_sc_g12_q    <= 7'sd0;
-          s3_tage_w_q    <= 7'sd0;
+          s3_sc_en_q <= 1'b0;
         end else if (s3_flush_i) begin
           s3_sc_en_q <= 1'b0;
         end else if (s3_advance_i) begin
-          s3_sc_en_q     <= s2_valid_i && s2_is_br_i;
-          s3_loop_use_q  <= s2_loop_use_o;
-          s3_tage_pred_q <= s2_tage_pred_o;
-          s3_sc_b_q      <= sc_bias_q[s2_sc_b_idx];
-          s3_sc_g12_q    <= s2_sc_g12;
-          s3_tage_w_q    <= s2_tage_w;
+          s3_sc_en_q <= s2_valid_i && s2_is_br_i;
         end else begin
           s3_sc_en_q <= 1'b0;
         end
       end
 
-      // s3 combinational GEHL 3-input 9-bit signed sum + zero-adder abs threshold compare:
-      // for negative x, abs(x) = (~x[7:0])+1 >= T  <==>  ~x[7:0] >= (T - 1) (exact for all T >= 1!)
-      logic signed [8:0] s3_sc_sum;
-      logic [7:0]        s3_sc_thresh_m1;
-      logic              s3_sc_ge_thresh;
-      logic              s3_sc_dir;
+      always_ff @(posedge clk_i) begin
+        if (!s3_flush_i && s3_advance_i) begin
+          s3_loop_use_q  <= s2_loop_use_o;
+          s3_tage_pred_q <= s2_tage_pred_o;
+          s3_sc_b_q      <= s2_sc_b_val;
+          s3_sc_g12_q    <= s2_sc_g12;
+          s3_tage_w_q    <= s2_tage_w;
+        end
+      end
+
+      // 10-bit parallel-prefix sign-only carry tree (computes bit 9 of x + y in 4 AO21 levels!)
+      function automatic logic ks10_sign(input logic [9:0] x, input logic [9:0] y);
+        logic [9:1] p0;
+        logic [8:0] g0;
+        logic g1_87, p1_87, g1_65, p1_65, g1_43, p1_43, g1_21, p1_21;
+        logic g2_85, p2_85, g2_41, p2_41;
+        logic g3_81, p3_81, c9;
+        p0 = x[9:1] ^ y[9:1];
+        g0 = x[8:0] & y[8:0];
+        // Level 1: 2-bit groups [8:7], [6:5], [4:3], [2:1]
+        g1_87 = g0[8] | (p0[8] & g0[7]);
+        p1_87 = p0[8] & p0[7];
+        g1_65 = g0[6] | (p0[6] & g0[5]);
+        p1_65 = p0[6] & p0[5];
+        g1_43 = g0[4] | (p0[4] & g0[3]);
+        p1_43 = p0[4] & p0[3];
+        g1_21 = g0[2] | (p0[2] & g0[1]);
+        p1_21 = p0[2] & p0[1];
+        // Level 2: 4-bit groups [8:5], [4:1]
+        g2_85 = g1_87 | (p1_87 & g1_65);
+        p2_85 = p1_87 & p1_65;
+        g2_41 = g1_43 | (p1_43 & g1_21);
+        p2_41 = p1_43 & p1_21;
+        // Level 3: 8-bit group [8:1]
+        g3_81 = g2_85 | (p2_85 & g2_41);
+        p3_81 = p2_85 & p2_41;
+        // Level 4: 9-bit carry into bit 9 (c_in = 0)
+        c9 = g3_81 | (p3_81 & g0[0]);
+        ks10_sign = p0[9] ^ c9;
+      endfunction
+
+      // s3 combinational GEHL 3:2 CSA + fused 10-bit parallel-prefix sign-only threshold compare:
+      //   S = a + b + c (in [-132, +129]), T in [12, 64] -> all three fit in 10-bit signed!
+      //   - S >= 0 <==> ~ks10_sign(S)
+      //   - For S >= 0: S >= T <==> ~ks10_sign(S - T)
+      //   - For S <  0: -S >= T <==> S + T - 1 < 0 <==> ks10_sign(S + T - 1)
+      logic s3_sc_ge_thresh;
+      logic s3_sc_dir;
 
       always_comb begin
-        s3_sc_sum       = {{3{s3_sc_b_q[5]}}, s3_sc_b_q} +
-                          {{2{s3_sc_g12_q[6]}}, s3_sc_g12_q} +
-                          {{2{s3_tage_w_q[6]}}, s3_tage_w_q};
-        s3_sc_dir       = ~s3_sc_sum[8];
-        s3_sc_thresh_m1 = sc_thresh_q - 8'd1;
-        s3_sc_ge_thresh = s3_sc_sum[8] ? (~s3_sc_sum[7:0] >= s3_sc_thresh_m1) :
-                                         ( s3_sc_sum[7:0] >= sc_thresh_q);
-        s3_sc_pred_o     = s3_sc_dir;
-        s3_sc_low_conf_o = !s3_sc_ge_thresh;
+        logic [9:0] sc_a, sc_b, sc_c, sc_t, sc_tm1;
+        logic [9:0] csa_s, csa_c;
+        logic [9:0] sub_s, sub_c;
+        logic [9:0] add_s, add_c;
+        logic       sign_s;
+        logic       sign_s_minus_t;
+        logic       sign_s_plus_tm1;
+
+        sc_a   = {{4{s3_sc_b_q[5]}}, s3_sc_b_q};
+        sc_b   = {{3{s3_sc_g12_q[6]}}, s3_sc_g12_q};
+        sc_c   = {{3{s3_tage_w_q[6]}}, s3_tage_w_q};
+        sc_t   = {2'b00, sc_thresh_q};
+        sc_tm1 = {2'b00, sc_thresh_q - 8'd1};
+
+        // 1-gate 3:2 CSA for S = a + b + c
+        csa_s = sc_a ^ sc_b ^ sc_c;
+        csa_c = {((sc_a[8:0] & sc_b[8:0]) | (sc_a[8:0] & sc_c[8:0]) | (sc_b[8:0] & sc_c[8:0])), 1'b0};
+
+        // Parallel 3:2 CSAs for (S - T = csa_s + csa_c + ~sc_t + 1) and (S + T - 1 = csa_s + csa_c + sc_tm1)
+        sub_s = csa_s ^ csa_c ^ (~sc_t);
+        sub_c = {((csa_s[8:0] & csa_c[8:0]) | (csa_s[8:0] & ~sc_t[8:0]) | (csa_c[8:0] & ~sc_t[8:0])), 1'b1};
+        add_s = csa_s ^ csa_c ^ sc_tm1;
+        add_c = {((csa_s[8:0] & csa_c[8:0]) | (csa_s[8:0] & sc_tm1[8:0]) | (csa_c[8:0] & sc_tm1[8:0])), 1'b0};
+
+        sign_s          = ks10_sign(csa_s, csa_c);
+        sign_s_minus_t  = ks10_sign(sub_s, sub_c);
+        sign_s_plus_tm1 = ks10_sign(add_s, add_c);
+
+        s3_sc_dir        = ~sign_s;
+        s3_sc_ge_thresh  = sign_s ? sign_s_plus_tm1 : (~sign_s_minus_t);
+        s3_sc_pred_o     = s3_sc_en_q ? s3_sc_dir : 1'b0;
+        s3_sc_low_conf_o = s3_sc_en_q ? !s3_sc_ge_thresh : 1'b0;
         s3_sc_used_o     = s3_sc_en_q && !s3_loop_use_q &&
                            (s3_sc_dir != s3_tage_pred_q) && s3_sc_ge_thresh;
         s3_sc_flip_o     = s3_sc_used_o;
       end
+
+`ifndef SYNTHESIS
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (rst_ni && s3_sc_en_q) begin
+          logic signed [8:0] ref_sum;
+          logic              ref_dir;
+          logic              ref_ge;
+          ref_sum = {{3{s3_sc_b_q[5]}}, s3_sc_b_q} +
+                    {{2{s3_sc_g12_q[6]}}, s3_sc_g12_q} +
+                    {{2{s3_tage_w_q[6]}}, s3_tage_w_q};
+          ref_dir = ~ref_sum[8];
+          ref_ge  = ref_sum[8] ? (~ref_sum[7:0] >= (sc_thresh_q - 8'd1)) :
+                                 ( ref_sum[7:0] >= sc_thresh_q);
+          if ((s3_sc_dir !== ref_dir) || (s3_sc_ge_thresh !== ref_ge)) begin
+            $error("[core_bpu_tage_scl] FATAL: SC CSA/KS mismatch! sum=%0d T=%0d got=(%b,%b) exp=(%b,%b)",
+                   ref_sum, sc_thresh_q, s3_sc_dir, s3_sc_ge_thresh, ref_dir, ref_ge);
+            $fatal(1);
+          end
+        end
+      end
+`endif
 
       // Commit-time SC table & dynamic threshold training
       logic [5:0]        tr_sc_b_idx;
@@ -674,6 +800,9 @@ module core_bpu_tage_scl #(
       logic              tr_sc_low_conf;
       logic              tr_sc_en;
       logic              tr_sc_tbl_we;
+      logic signed [5:0] tr_sc_b_cur;
+      logic signed [5:0] tr_sc_g1_cur;
+      logic signed [5:0] tr_sc_g2_cur;
       logic signed [5:0] tr_sc_b_next;
       logic signed [5:0] tr_sc_g1_next;
       logic signed [5:0] tr_sc_g2_next;
@@ -697,18 +826,29 @@ module core_bpu_tage_scl #(
         end
       endfunction
 
-      assign tr_sc_b_next  = sat6_upd(sc_bias_q[tr_sc_b_idx], train_i.actual_taken);
-      assign tr_sc_g1_next = sat6_upd(sc_g1_q[tr_sc_g1_idx],  train_i.actual_taken);
-      assign tr_sc_g2_next = sat6_upd(sc_g2_q[tr_sc_g2_idx],  train_i.actual_taken);
+      assign tr_sc_b_cur   = sc_bias_valid_q[tr_sc_b_idx] ? sc_bias_q[tr_sc_b_idx] : 6'sd0;
+      assign tr_sc_g1_cur  = sc_g1_valid_q[tr_sc_g1_idx]  ? sc_g1_q[tr_sc_g1_idx]   : 6'sd0;
+      assign tr_sc_g2_cur  = sc_g2_valid_q[tr_sc_g2_idx]  ? sc_g2_q[tr_sc_g2_idx]   : 6'sd0;
+      assign tr_sc_b_next  = sat6_upd(tr_sc_b_cur,  train_i.actual_taken);
+      assign tr_sc_g1_next = sat6_upd(tr_sc_g1_cur, train_i.actual_taken);
+      assign tr_sc_g2_next = sat6_upd(tr_sc_g2_cur, train_i.actual_taken);
+
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          sc_bias_valid_q <= '0;
+          sc_g1_valid_q   <= '0;
+          sc_g2_valid_q   <= '0;
+        end else if (tr_sc_tbl_we) begin
+          sc_bias_valid_q[tr_sc_b_idx] <= 1'b1;
+          sc_g1_valid_q[tr_sc_g1_idx]  <= 1'b1;
+          sc_g2_valid_q[tr_sc_g2_idx]  <= 1'b1;
+        end
+      end
 
       genvar gs;
       for (gs = 0; gs < SC_N; gs = gs + 1) begin : gen_sc_tbl
-        always_ff @(posedge clk_i or negedge rst_ni) begin
-          if (!rst_ni) begin
-            sc_bias_q[gs] <= 6'sd0;
-            sc_g1_q[gs]   <= 6'sd0;
-            sc_g2_q[gs]   <= 6'sd0;
-          end else if (tr_sc_tbl_we) begin
+        always_ff @(posedge clk_i) begin
+          if (tr_sc_tbl_we) begin
             if (tr_sc_b_idx  == gs[5:0]) sc_bias_q[gs] <= tr_sc_b_next;
             if (tr_sc_g1_idx == gs[5:0]) sc_g1_q[gs]   <= tr_sc_g1_next;
             if (tr_sc_g2_idx == gs[5:0]) sc_g2_q[gs]   <= tr_sc_g2_next;
@@ -764,7 +904,7 @@ module core_bpu_tage_scl #(
   endgenerate
 
   logic unused_ok;
-  assign unused_ok = &{1'b0, tr_s3_valid, s1_pc_i[30:9], sram_rd_en_i, sram_rd_idx_i, s2_valid_i, s2_is_br_i,
+  assign unused_ok = &{1'b0, tr_s3_valid, s1_pc_i, sram_rd_en_i, sram_rd_idx_i, s2_valid_i, s2_is_br_i,
                        s2_pc_i, s2_tage_tag_i, s2_ghr_lo_i, s3_advance_i, s3_flush_i, loop_recover_i,
                        train_i.start_pc[30:10], train_i.cfi_offset, train_i.cfi_is_rvc,
                        train_i.mispredicted, train_i.actual_target, train_i.meta,

@@ -98,7 +98,7 @@ module ifu_icache_wrap #(
   // Assemble frozen packed structs from flat wrapper ports
   br_redir_t      br_redir;
   trap_flush_t    trap_flush;
-  bpu_pred_t      ifu_req_pred;
+  ftq_ifu_req_t   ifu_req_pred;
   mem_burst_req_t mem_req;
   mem_burst_rsp_t mem_rsp;
 
@@ -131,7 +131,6 @@ module ifu_icache_wrap #(
     trap_flush.fencei_valid = fencei_inv_i;
 
     ifu_req_pred            = '0;
-    ifu_req_pred.valid      = ifu_req_valid_i;
     ifu_req_pred.start_pc   = ifu_req_start_pc_i;
     ifu_req_pred.cfi_valid  = ifu_req_cfi_valid_i;
     ifu_req_pred.cfi_offset = ifu_req_cfi_offset_i;

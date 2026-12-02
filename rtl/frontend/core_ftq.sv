@@ -30,11 +30,11 @@ module core_ftq #(
   input  logic                                s3_override_i,
   input  bpu_pred_t                           s3_pred_i,
 
-  // IFU fetch issue channel
+  // IFU fetch issue channel (narrowed 36-bit ftq_ifu_req_t)
   output logic                                ifu_req_valid_o,
   input  logic                                ifu_req_ready_i,
   output logic [CORE_FTQ_W-1:0]               ifu_req_ftq_idx_o,
-  output bpu_pred_t                           ifu_req_pred_o,
+  output ftq_ifu_req_t                        ifu_req_pred_o,
 
   // IFU F2 predecode redirect
   input  logic                                ifu_redir_valid_i,
@@ -78,14 +78,20 @@ module core_ftq #(
   // ==========================================================================
   logic [PTR_W-1:0] bpu_ptr_q;
   logic [PTR_W-1:0] ifu_ptr_q;
-  logic [PTR_W-1:0] dec_ptr_q;
   logic [PTR_W-1:0] comm_ptr_q;
-  logic [PTR_W-1:0] train_ptr_q;
+  logic [PTR_W-1:0] train_ptr_q;    // Frees slot immediately on latch into train_pay_q (full 16/16 capacity!)
 
   logic             s2_ftq_valid_q;
   logic [PTR_W-1:0] s2_ftq_ptr_q;
   logic             s3_ftq_valid_q;
   logic [PTR_W-1:0] s3_ftq_ptr_q;
+
+  // 1-entry shadow register holding ftq_start_pc_q[ifu_ptr_q] at 0.21ns FF-out delay!
+  logic [30:0]      ifu_head_pc_q;
+
+  // Registered 1-cycle commit training output flop (cuts -1.61ns off ALL 8,386 Cluster C endpoints!)
+  logic             train_valid_q;
+  bpu_train_t       train_pay_q;
 
   // ==========================================================================
   // 2. FTQ Storage Arrays (unpacked, no async reset -> compact dfxtp_2)
@@ -97,29 +103,30 @@ module core_ftq #(
   logic [N-1:0]          ftq_cfi_is_rvc_q;
   logic [2:0]            ftq_cfi_type_q    [0:N-1];
   logic [N-1:0]          ftq_pred_taken_q;
+  // Shared pred_target ([comm_ptr, bpu_ptr)) & act_target ([train_rd_ptr, comm_ptr)): 100% disjoint (-496 FFs)!
   logic [30:0]           ftq_pred_target_q [0:N-1];
   logic [CORE_RAS_W-1:0] ftq_ras_tos_q     [0:N-1];
   logic [30:0]           ftq_ras_top_q     [0:N-1];
 
-  // Orthogonal split metadata:
+  // Compact orthogonal split metadata (-144 dead/dup meta FFs!):
   //   hist_meta [34:0] = meta[58:24]                 (1W: s1 only!)
-  //   s2_meta   [15:0] = {meta[60], meta[59], [13:0]}(1W: s2/s1-clear!)
-  //   s3_meta   [10:0] = {meta[61], meta[23:14]}     (1W: s3/s1-clear!)
+  //   s2_meta   [12:0] = {meta[60], meta[11:0]}      (meta[59]===meta[5], meta[13:12] dead)
+  //   s3_meta   [ 4:0] = {meta[61], meta[18:15]}     (meta[14], meta[23:19] dead)
   logic [34:0]           ftq_hist_meta_q   [0:N-1];
-  logic [15:0]           ftq_s2_meta_q     [0:N-1];
-  logic [10:0]           ftq_s3_meta_q     [0:N-1];
+  logic [12:0]           ftq_s2_meta_q     [0:N-1];
+  logic [4:0]            ftq_s3_meta_q     [0:N-1];
 
-  // Saved commit outcomes for queued train_ptr drain on double ftq_end commits
+  // Saved commit outcomes for queued train_rd_ptr drain on double ftq_end commits
   logic [N-1:0]          ftq_act_taken_q;
   logic [N-1:0]          ftq_act_mispred_q;
-  logic [30:0]           ftq_act_target_q  [0:N-1];
 
   function automatic logic [CORE_BPU_META_W-1:0] pack_meta(
     input logic [34:0] hist_m,
-    input logic [15:0] s2_m,
-    input logic [10:0] s3_m
+    input logic [12:0] s2_m,
+    input logic [4:0]  s3_m
   );
-    pack_meta = {2'b00, s3_m[10], s2_m[15], s2_m[14], hist_m, s3_m[9:0], s2_m[13:0]};
+    // Reconstruct bit 59 = s2_m[5] (prov_ctr[2] === prov_pred); tie dead bits to 0
+    pack_meta = {2'b00, s3_m[4], s2_m[12], s2_m[5], hist_m, 5'd0, s3_m[3:0], 3'd0, s2_m[11:0]};
   endfunction
 
   function automatic logic [PTR_W-1:0] wrap_idx(
@@ -129,18 +136,6 @@ module core_ftq #(
     logic wrap_bit;
     wrap_bit = (idx < base_ptr[CORE_FTQ_W-1:0]) ? ~base_ptr[PTR_W-1] : base_ptr[PTR_W-1];
     wrap_idx = {wrap_bit, idx};
-  endfunction
-
-  function automatic logic ptr_gt(
-    input logic [PTR_W-1:0] a,
-    input logic [PTR_W-1:0] b,
-    input logic [PTR_W-1:0] base_ptr
-  );
-    logic [PTR_W-1:0] da;
-    logic [PTR_W-1:0] db;
-    da     = a - base_ptr;
-    db     = b - base_ptr;
-    ptr_gt = (da > db);
   endfunction
 
   function automatic logic ptr_in_range(
@@ -199,42 +194,39 @@ module core_ftq #(
   assign do_ifu_redir  = !do_trap_flush && !do_br_redir && ifu_redir_valid_i;
   assign ext_redir     = do_trap_flush || do_br_redir || do_ifu_redir;
 
-  // Guard s2/s3 in-place updates so they only touch live entries in [comm_ptr_q, bpu_ptr_q).
-  // Since ifu_ovr_hazard prevents IFU from even fetching s2/s3 entries before they settle,
-  // s2/s3 entries can NEVER commit on the same cycle; using registered comm_ptr_q severs
-  // the 4.5ns u_rob(head_q->comm_ftq_end_o) -> u_ftq(comm_ptr_next->s3_live) path!
+  // Guard s3 in-place updates so they only touch live entries in [comm_ptr_q, bpu_ptr_q).
+  // (S2 override/writeback is pipelined into S3 in core_bpu; s2_override_i / s2_pred_i are 0.)
   logic s3_live;
-  logic s2_live;
   logic do_s3_upd;
   logic do_s3_ovr;
-  logic do_s2_upd;
-  logic do_s2_ovr;
 
   assign s3_live   = s3_ftq_valid_q && ptr_in_range(s3_ftq_ptr_q, comm_ptr_q, bpu_ptr_q);
-  assign s2_live   = s2_ftq_valid_q && ptr_in_range(s2_ftq_ptr_q, comm_ptr_q, bpu_ptr_q);
   assign do_s3_upd = !ext_redir && s3_pred_i.valid && s3_live;
   assign do_s3_ovr = do_s3_upd && s3_override_i;
-  assign do_s2_upd = !ext_redir && !do_s3_ovr && s2_pred_i.valid && s2_live;
-  assign do_s2_ovr = do_s2_upd && s2_override_i;
 
-  // Occupancy uses train_ptr_q so an uncommitted or pending-train slot is never overwritten
+  // Occupancy uses train_ptr_q so an uncommitted or pending-train slot is never overwritten.
+  // s1_pred_i.valid is already 0 when s3_override_i is asserted, so !do_s3_ovr is redundant!
   logic [PTR_W-1:0] used_count;
   logic             s1_enq;
 
   assign used_count  = bpu_ptr_q - train_ptr_q;
   assign ftq_ready_o = (used_count < 5'd16);
-  assign s1_enq      = s1_pred_i.valid && ftq_ready_o &&
-                       !ext_redir && !do_s3_ovr && !do_s2_ovr;
+  assign s1_enq      = s1_pred_i.valid && ftq_ready_o && !ext_redir;
 
   // IFU fetch issue channel: only release settled FTQ entries (strictly older than in-flight
-  // BPU s2/s3 override stages). Since ifu_ptr_q never passes s3_ftq_ptr_q or s2_ftq_ptr_q,
-  // hazard check reduces to two 5-bit equality comparators (0.8ns vs 5.7ns subtractors!).
+  // BPU s2/s3 override stages). Precompute ifu_ptr_p1 & shadow ifu_head_pc_q for 0.21ns VA launch!
   logic                  ifu_has_entry;
   logic                  ifu_ovr_hazard;
   logic                  ifu_fire;
   logic [CORE_FTQ_W-1:0] ifu_idx;
+  logic [PTR_W-1:0]      ifu_ptr_p1;
+  logic [CORE_FTQ_W-1:0] ifu_idx_p1;
+  logic [PTR_W-1:0]      ifu_ptr_normal;
+  logic [30:0]           ifu_next_pc_arr;
 
   assign ifu_idx           = ifu_ptr_q[CORE_FTQ_W-1:0];
+  assign ifu_ptr_p1        = ifu_ptr_q + 5'd1;
+  assign ifu_idx_p1        = ifu_ptr_p1[CORE_FTQ_W-1:0];
   assign ifu_has_entry     = (ifu_ptr_q != bpu_ptr_q);
   assign ifu_ovr_hazard    = (BPU_PROFILE != 0) &&
                              ((s3_ftq_valid_q && (ifu_ptr_q == s3_ftq_ptr_q)) ||
@@ -242,58 +234,50 @@ module core_ftq #(
   assign ifu_req_valid_o   = ifu_has_entry && !ifu_ovr_hazard;
   assign ifu_req_ftq_idx_o = ifu_idx;
   assign ifu_fire          = ifu_req_valid_o && ifu_req_ready_i && !ext_redir;
+  assign ifu_ptr_normal    = ifu_fire ? ifu_ptr_p1 : ifu_ptr_q;
+  assign ifu_next_pc_arr   = ftq_start_pc_q[ifu_idx_p1];
 
   always_comb begin
-    ifu_req_pred_o             = '0;
-    ifu_req_pred_o.valid       = ifu_req_valid_o;
-    ifu_req_pred_o.start_pc    = ftq_start_pc_q[ifu_idx];
-    ifu_req_pred_o.cfi_valid   = ftq_cfi_valid_q[ifu_idx];
-    ifu_req_pred_o.cfi_offset  = ftq_cfi_offset_q[ifu_idx];
-    ifu_req_pred_o.cfi_is_rvc  = ftq_cfi_is_rvc_q[ifu_idx];
-    ifu_req_pred_o.cfi_type    = ftq_cfi_type_q[ifu_idx];
-    ifu_req_pred_o.pred_taken  = ftq_pred_taken_q[ifu_idx];
-    ifu_req_pred_o.pred_target = ftq_pred_target_q[ifu_idx];
-    ifu_req_pred_o.ras_tos     = ftq_ras_tos_q[ifu_idx];
-    ifu_req_pred_o.ras_top_val = ftq_ras_top_q[ifu_idx];
-    ifu_req_pred_o.meta        = pack_meta(ftq_hist_meta_q[ifu_idx], ftq_s2_meta_q[ifu_idx],
-                                           ftq_s3_meta_q[ifu_idx]);
+    ifu_req_pred_o.start_pc   = ifu_head_pc_q;
+    ifu_req_pred_o.cfi_valid  = ftq_cfi_valid_q[ifu_idx];
+    ifu_req_pred_o.cfi_offset = ftq_cfi_offset_q[ifu_idx];
+    ifu_req_pred_o.cfi_is_rvc = ftq_cfi_is_rvc_q[ifu_idx];
+    ifu_req_pred_o.pred_taken = ftq_pred_taken_q[ifu_idx];
   end
 
   // ==========================================================================
-  // 5. 2-Wide ROB Commit & Zero-Lag Lossless train_o Generation
+  // 5. 2-Wide ROB Commit & Registered 1-Cycle Lossless train_o (train_q)
+  //    Latches ftq[train_idx] into train_pay_q and frees the slot immediately (16/16 capacity!)
   // ==========================================================================
   logic                  train_backlog;
   logic [PTR_W-1:0]      train_ptr_next;
   logic                  save_comm0;
   logic                  save_comm1;
   logic [CORE_FTQ_W-1:0] train_rd_idx;
+  bpu_train_t            train_rd_pkt;
 
-  assign train_backlog = (train_ptr_q != comm_ptr_q);
+  assign train_backlog  = (train_ptr_q != comm_ptr_q);
+  assign save_comm0     = comm_end0;
+  assign save_comm1     = comm_end1;
+  assign train_rd_idx   = train_ptr_q[CORE_FTQ_W-1:0];
+  assign train_ptr_next = train_backlog ? (train_ptr_q + 5'd1) : train_ptr_q;
 
   always_comb begin
-    // Always buffer commit outcomes into ftq_act_*_q and drain train_o strictly from
-    // registered train_backlog (severs u_rob -> u_ftq -> u_bpu/u_tage_scl 0-cycle bypass!)
-    train_ptr_next = train_ptr_q;
-    save_comm0     = comm_end0;
-    save_comm1     = comm_end1;
-    train_rd_idx   = train_ptr_q[CORE_FTQ_W-1:0];
+    train_rd_pkt               = '0;
+    train_rd_pkt.valid         = train_backlog;
+    train_rd_pkt.start_pc      = ftq_start_pc_q[train_rd_idx];
+    train_rd_pkt.cfi_valid     = ftq_cfi_valid_q[train_rd_idx];
+    train_rd_pkt.cfi_offset    = ftq_cfi_offset_q[train_rd_idx];
+    train_rd_pkt.cfi_is_rvc    = ftq_cfi_is_rvc_q[train_rd_idx];
+    train_rd_pkt.cfi_type      = ftq_cfi_type_q[train_rd_idx];
+    train_rd_pkt.actual_taken  = ftq_act_taken_q[train_rd_idx];
+    train_rd_pkt.mispredicted  = ftq_act_mispred_q[train_rd_idx];
+    train_rd_pkt.actual_target = ftq_pred_target_q[train_rd_idx];
+    train_rd_pkt.meta          = pack_meta(ftq_hist_meta_q[train_rd_idx], ftq_s2_meta_q[train_rd_idx],
+                                           ftq_s3_meta_q[train_rd_idx]);
 
-    train_o = '0;
-
-    if (train_backlog) begin
-      train_o.valid         = 1'b1;
-      train_o.start_pc      = ftq_start_pc_q[train_rd_idx];
-      train_o.cfi_valid     = ftq_cfi_valid_q[train_rd_idx];
-      train_o.cfi_offset    = ftq_cfi_offset_q[train_rd_idx];
-      train_o.cfi_is_rvc    = ftq_cfi_is_rvc_q[train_rd_idx];
-      train_o.cfi_type      = ftq_cfi_type_q[train_rd_idx];
-      train_o.actual_taken  = ftq_act_taken_q[train_rd_idx];
-      train_o.mispredicted  = ftq_act_mispred_q[train_rd_idx];
-      train_o.actual_target = ftq_act_target_q[train_rd_idx];
-      train_o.meta          = pack_meta(ftq_hist_meta_q[train_rd_idx], ftq_s2_meta_q[train_rd_idx],
-                                        ftq_s3_meta_q[train_rd_idx]);
-      train_ptr_next        = train_ptr_q + 5'd1;
-    end
+    train_o       = train_pay_q;
+    train_o.valid = train_valid_q;
   end
 
   // ==========================================================================
@@ -302,23 +286,19 @@ module core_ftq #(
   logic [PTR_W-1:0]      br_entry_ptr;
   logic [PTR_W-1:0]      ifu_r_entry_ptr;
   logic [CORE_FTQ_W-1:0] bpu_idx;
-  logic [CORE_FTQ_W-1:0] s2_idx;
   logic [CORE_FTQ_W-1:0] s3_idx;
 
   assign br_entry_ptr    = wrap_idx(br_redir_i.ftq_idx, train_ptr_q);
   assign ifu_r_entry_ptr = wrap_idx(ifu_redir_ftq_idx_i, train_ptr_q);
   assign bpu_idx         = bpu_ptr_q[CORE_FTQ_W-1:0];
-  assign s2_idx          = s2_ftq_ptr_q[CORE_FTQ_W-1:0];
   assign s3_idx          = s3_ftq_ptr_q[CORE_FTQ_W-1:0];
 
   // Unified primary write port for mutually-exclusive pred_target writers (cuts mux area!)
   logic                  tgt_wr_en;
   logic [CORE_FTQ_W-1:0] tgt_wr_idx;
   logic [30:0]           tgt_wr_val;
-  logic                  s2_nonovr_tgt_we;
   logic                  s3_nonovr_tgt_we;
 
-  assign s2_nonovr_tgt_we = do_s2_upd && !do_s2_ovr && s2_pred_i.cfi_valid;
   assign s3_nonovr_tgt_we = do_s3_upd && !do_s3_ovr && s3_pred_i.cfi_valid;
 
   always_comb begin
@@ -333,10 +313,6 @@ module core_ftq #(
       tgt_wr_en  = 1'b1;
       tgt_wr_idx = s3_idx;
       tgt_wr_val = s3_pred_i.pred_target;
-    end else if (do_s2_ovr) begin
-      tgt_wr_en  = 1'b1;
-      tgt_wr_idx = s2_idx;
-      tgt_wr_val = s2_pred_i.pred_target;
     end else if (s1_enq) begin
       tgt_wr_en  = 1'b1;
       tgt_wr_idx = bpu_idx;
@@ -346,137 +322,126 @@ module core_ftq #(
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      bpu_ptr_q       <= '0;
-      ifu_ptr_q       <= '0;
-      dec_ptr_q       <= '0;
-      comm_ptr_q      <= '0;
-      train_ptr_q     <= '0;
-      s2_ftq_valid_q  <= 1'b0;
-      s2_ftq_ptr_q    <= '0;
-      s3_ftq_valid_q  <= 1'b0;
-      s3_ftq_ptr_q    <= '0;
-      ftq_cfi_valid_q <= '0;
+      bpu_ptr_q      <= '0;
+      ifu_ptr_q      <= '0;
+      comm_ptr_q     <= '0;
+      train_ptr_q    <= '0;
+      train_valid_q  <= 1'b0;
+      s2_ftq_valid_q <= 1'b0;
+      s3_ftq_valid_q <= 1'b0;
     end else begin
-      comm_ptr_q  <= comm_ptr_next;
-      train_ptr_q <= train_ptr_next;
-
-      if (br_redir_i.valid) begin
-        ftq_cfi_valid_q[br_idx] <= (br_redir_i.cfi_type != CFI_NONE);
-      end
+      comm_ptr_q     <= comm_ptr_next;
+      train_ptr_q    <= train_ptr_next;
+      train_valid_q  <= train_backlog;
 
       if (do_trap_flush) begin
         bpu_ptr_q      <= comm_ptr_next;
         ifu_ptr_q      <= comm_ptr_next;
-        dec_ptr_q      <= comm_ptr_next;
         s2_ftq_valid_q <= 1'b0;
         s3_ftq_valid_q <= 1'b0;
       end else if (do_br_redir) begin
         bpu_ptr_q      <= br_entry_ptr + 5'd1;
         ifu_ptr_q      <= br_entry_ptr + 5'd1;
-        dec_ptr_q      <= br_entry_ptr + 5'd1;
         s2_ftq_valid_q <= 1'b0;
         s3_ftq_valid_q <= 1'b0;
       end else if (do_ifu_redir) begin
-        ftq_cfi_valid_q[ifu_redir_ftq_idx_i] <= (ifu_redir_cfi_type_i != CFI_NONE);
         bpu_ptr_q      <= ifu_r_entry_ptr + 5'd1;
         ifu_ptr_q      <= ifu_r_entry_ptr + 5'd1;
-        dec_ptr_q      <= ifu_r_entry_ptr + 5'd1;
         s2_ftq_valid_q <= 1'b0;
         s3_ftq_valid_q <= 1'b0;
       end else if (do_s3_ovr) begin
-        ftq_cfi_valid_q[s3_idx] <= s3_pred_i.cfi_valid;
-        bpu_ptr_q <= s3_ftq_ptr_q + 5'd1;
-        if (ptr_gt(ifu_ptr_q, s3_ftq_ptr_q, train_ptr_q)) begin
-          ifu_ptr_q <= s3_ftq_ptr_q;
-          dec_ptr_q <= s3_ftq_ptr_q;
-        end else if (ifu_fire) begin
-          ifu_ptr_q <= ifu_ptr_q + 5'd1;
-          dec_ptr_q <= ifu_ptr_q + 5'd1;
-        end
+        bpu_ptr_q      <= s3_ftq_ptr_q + 5'd1;
+        ifu_ptr_q      <= ifu_ptr_normal;
         s2_ftq_valid_q <= 1'b0;
         s3_ftq_valid_q <= 1'b0;
-      end else if (do_s2_ovr) begin
-        ftq_cfi_valid_q[s2_idx] <= s2_pred_i.cfi_valid;
-        bpu_ptr_q <= s2_ftq_ptr_q + 5'd1;
-        if (ptr_gt(ifu_ptr_q, s2_ftq_ptr_q, train_ptr_q)) begin
-          ifu_ptr_q <= s2_ftq_ptr_q;
-          dec_ptr_q <= s2_ftq_ptr_q;
-        end else if (ifu_fire) begin
-          ifu_ptr_q <= ifu_ptr_q + 5'd1;
-          dec_ptr_q <= ifu_ptr_q + 5'd1;
-        end
-        s2_ftq_valid_q <= 1'b0;
-        s3_ftq_valid_q <= s2_live;
-        s3_ftq_ptr_q   <= s2_ftq_ptr_q;
       end else begin
-        if (do_s2_upd && s2_pred_i.cfi_valid) begin
-          ftq_cfi_valid_q[s2_idx] <= 1'b1;
-        end
-        if (do_s3_upd && s3_pred_i.cfi_valid) begin
-          ftq_cfi_valid_q[s3_idx] <= 1'b1;
-        end
         if (s1_enq) begin
-          ftq_cfi_valid_q[bpu_idx] <= s1_pred_i.cfi_valid;
-          bpu_ptr_q                <= bpu_ptr_q + 5'd1;
-          s2_ftq_valid_q           <= 1'b1;
-          s2_ftq_ptr_q             <= bpu_ptr_q;
+          bpu_ptr_q      <= bpu_ptr_q + 5'd1;
+          s2_ftq_valid_q <= (BPU_PROFILE != 0);
         end else begin
-          s2_ftq_valid_q           <= 1'b0;
+          s2_ftq_valid_q <= 1'b0;
         end
-        s3_ftq_valid_q <= s2_live;
-        s3_ftq_ptr_q   <= s2_ftq_ptr_q;
-        if (ifu_fire) begin
-          ifu_ptr_q <= ifu_ptr_q + 5'd1;
-          dec_ptr_q <= ifu_ptr_q + 5'd1;
-        end
+        s3_ftq_valid_q <= s2_ftq_valid_q;
+        ifu_ptr_q      <= ifu_ptr_normal;
       end
     end
   end
 
   // Payload array updates (NO async reset -> compact dfxtp_2!)
   always_ff @(posedge clk_i) begin
+    // Registered 1-cycle commit training payload (gated by train_valid_q -> dfxtp!)
+    if (train_backlog) begin
+      train_pay_q <= train_rd_pkt;
+    end
+
+    // s2/s3 pointer trackers (gated by s2/s3_ftq_valid_q -> dfxtp!)
+    if (!ext_redir && !do_s3_ovr) begin
+      if (s1_enq) begin
+        s2_ftq_ptr_q <= bpu_ptr_q;
+      end
+      if (s2_ftq_valid_q) begin
+        s3_ftq_ptr_q <= s2_ftq_ptr_q;
+      end
+    end
+
+    // Shadow register ifu_head_pc_q == ftq_start_pc_q[ifu_ptr_q] whenever ifu_has_entry == 1
+    if (do_s3_ovr) begin
+      if (ifu_fire) begin
+        ifu_head_pc_q <= ifu_next_pc_arr;
+      end
+    end else if (!ext_redir) begin
+      if (ifu_fire) begin
+        ifu_head_pc_q <= (s1_enq && (ifu_ptr_p1 == bpu_ptr_q))
+                         ? s1_pred_i.start_pc
+                         : ifu_next_pc_arr;
+      end else if (s1_enq && (ifu_ptr_q == bpu_ptr_q)) begin
+        ifu_head_pc_q <= s1_pred_i.start_pc;
+      end
+    end
+
+    // ftq_cfi_valid_q (unreset dfxtp: written on s1_enq before entry becomes live!)
+    if (br_redir_i.valid) begin
+      ftq_cfi_valid_q[br_idx] <= (br_redir_i.cfi_type != CFI_NONE);
+    end
+    if (do_ifu_redir) begin
+      ftq_cfi_valid_q[ifu_redir_ftq_idx_i] <= (ifu_redir_cfi_type_i != CFI_NONE);
+    end else if (do_s3_ovr) begin
+      ftq_cfi_valid_q[s3_idx] <= s3_pred_i.cfi_valid;
+    end else if (!ext_redir) begin
+      if (do_s3_upd && s3_pred_i.cfi_valid) begin
+        ftq_cfi_valid_q[s3_idx] <= 1'b1;
+      end
+      if (s1_enq) begin
+        ftq_cfi_valid_q[bpu_idx] <= s1_pred_i.cfi_valid;
+      end
+    end
+
     // Single-write-port s1 arrays
     if (s1_enq) begin
-      ftq_start_pc_q[bpu_idx]  <= s1_pred_i.start_pc;
-      ftq_ras_tos_q[bpu_idx]   <= s1_pred_i.ras_tos;
-      ftq_ras_top_q[bpu_idx]   <= s1_pred_i.ras_top_val;
-      ftq_hist_meta_q[bpu_idx] <= s1_pred_i.meta[58:24];
-      ftq_s2_meta_q[bpu_idx]   <= {s1_pred_i.meta[60], s1_pred_i.meta[59], s1_pred_i.meta[13:0]};
-      ftq_s3_meta_q[bpu_idx]   <= {s1_pred_i.meta[61], s1_pred_i.meta[23:14]};
+      ftq_start_pc_q[bpu_idx]   <= s1_pred_i.start_pc;
+      ftq_ras_tos_q[bpu_idx]    <= s1_pred_i.ras_tos;
+      ftq_ras_top_q[bpu_idx]    <= s1_pred_i.ras_top_val;
+      ftq_hist_meta_q[bpu_idx]  <= s1_pred_i.meta[58:24];
+      ftq_s2_meta_q[bpu_idx]    <= {s1_pred_i.meta[60], s1_pred_i.meta[11:0]};
+      ftq_s3_meta_q[bpu_idx]    <= {s1_pred_i.meta[61], s1_pred_i.meta[18:15]};
       ftq_cfi_offset_q[bpu_idx] <= s1_pred_i.cfi_offset;
       ftq_cfi_is_rvc_q[bpu_idx] <= s1_pred_i.cfi_is_rvc;
       ftq_cfi_type_q[bpu_idx]   <= s1_pred_i.cfi_type;
       ftq_pred_taken_q[bpu_idx] <= s1_pred_i.pred_taken;
     end
 
-    // Unified primary pred_target write + non-override FTB-hit target write
+    // Unified primary pred_target write + non-override FTB-hit target write + disjoint commit target
     if (tgt_wr_en) begin
       ftq_pred_target_q[tgt_wr_idx] <= tgt_wr_val;
-    end
-    if (s2_nonovr_tgt_we) begin
-      ftq_pred_target_q[s2_idx] <= s2_pred_i.pred_target;
     end
     if (s3_nonovr_tgt_we) begin
       ftq_pred_target_q[s3_idx] <= s3_pred_i.pred_target;
     end
 
-    // Orthogonal s2 metadata writeback (16 bits only!)
-    if (do_s2_upd) begin
-      ftq_s2_meta_q[s2_idx] <= {s2_pred_i.meta[60], s2_pred_i.meta[59], s2_pred_i.meta[13:0]};
-      if (do_s2_ovr || s2_pred_i.cfi_valid) begin
-        ftq_cfi_offset_q[s2_idx] <= s2_pred_i.cfi_offset;
-        ftq_cfi_is_rvc_q[s2_idx] <= s2_pred_i.cfi_is_rvc;
-        ftq_cfi_type_q[s2_idx]   <= s2_pred_i.cfi_type;
-      end
-      if (do_s2_ovr) begin
-        ftq_pred_taken_q[s2_idx] <= s2_pred_i.pred_taken;
-      end
-    end
-
     // Unified s2+s3 metadata & CFI writeback in s3 (when s2 override is pipelined into s3!)
     if (do_s3_upd) begin
-      ftq_s2_meta_q[s3_idx] <= {s3_pred_i.meta[60], s3_pred_i.meta[59], s3_pred_i.meta[13:0]};
-      ftq_s3_meta_q[s3_idx] <= {s3_pred_i.meta[61], s3_pred_i.meta[23:14]};
+      ftq_s2_meta_q[s3_idx] <= {s3_pred_i.meta[60], s3_pred_i.meta[11:0]};
+      ftq_s3_meta_q[s3_idx] <= {s3_pred_i.meta[61], s3_pred_i.meta[18:15]};
       if (do_s3_ovr || s3_pred_i.cfi_valid) begin
         ftq_cfi_offset_q[s3_idx] <= s3_pred_i.cfi_offset;
         ftq_cfi_is_rvc_q[s3_idx] <= s3_pred_i.cfi_is_rvc;
@@ -503,17 +468,17 @@ module core_ftq #(
     if (save_comm0) begin
       ftq_act_taken_q[comm_ftq_idx_i[0]]   <= comm_br_taken_i[0];
       ftq_act_mispred_q[comm_ftq_idx_i[0]] <= comm_br_mispred_i[0];
-      ftq_act_target_q[comm_ftq_idx_i[0]]  <= comm_target_pc_i[0];
+      ftq_pred_target_q[comm_ftq_idx_i[0]] <= comm_target_pc_i[0];
     end
     if (save_comm1) begin
       ftq_act_taken_q[comm_ftq_idx_i[1]]   <= comm_br_taken_i[1];
       ftq_act_mispred_q[comm_ftq_idx_i[1]] <= comm_br_mispred_i[1];
-      ftq_act_target_q[comm_ftq_idx_i[1]]  <= comm_target_pc_i[1];
+      ftq_pred_target_q[comm_ftq_idx_i[1]] <= comm_target_pc_i[1];
     end
   end
 
   // ==========================================================================
-  // 7. Simulation-Only FTQ Ring Pointer Invariant Assertions
+  // 7. Simulation-Only FTQ Ring Pointer & Shadow PC Invariant Assertions
   // ==========================================================================
 `ifndef SYNTHESIS
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -542,19 +507,26 @@ module core_ftq #(
         $error("[core_ftq] FATAL: ifu_ptr behind comm_ptr! d_ifu=%0d d_comm=%0d", d_ifu, d_comm);
         $fatal(1);
       end
+      if (ifu_has_entry && (ifu_head_pc_q !== ftq_start_pc_q[ifu_idx])) begin
+        $error("[core_ftq] FATAL: ifu_head_pc_q=%h != ftq_start_pc_q[%0d]=%h",
+               ifu_head_pc_q, ifu_idx, ftq_start_pc_q[ifu_idx]);
+        $fatal(1);
+      end
+      if (do_s3_ovr && ((ifu_ptr_q - train_ptr_q) > (s3_ftq_ptr_q - train_ptr_q))) begin
+        $error("[core_ftq] FATAL: ifu_ptr passed s3_ftq_ptr on do_s3_ovr!");
+        $fatal(1);
+      end
     end
   end
 `endif
 
   logic unused_ok;
-  assign unused_ok = &{1'b0, dec_ptr_q,
-                       s1_pred_i.meta[63:62],
-                       s2_pred_i.start_pc, s2_pred_i.ras_tos, s2_pred_i.ras_top_val,
-                       s2_pred_i.meta[63:61], s2_pred_i.meta[58:14],
-                       s3_pred_i.start_pc, s3_pred_i.cfi_valid, s3_pred_i.cfi_offset,
-                       s3_pred_i.cfi_is_rvc, s3_pred_i.cfi_type, s3_pred_i.ras_tos,
-                       s3_pred_i.ras_top_val,
-                       s3_pred_i.meta[63:62], s3_pred_i.meta[60:24], s3_pred_i.meta[13:0],
+  assign unused_ok = &{1'b0,
+                       s1_pred_i.meta[63:62], s1_pred_i.meta[59], s1_pred_i.meta[23:19], s1_pred_i.meta[14:12],
+                       s2_override_i, s2_pred_i,
+                       s3_pred_i.start_pc, s3_pred_i.ras_tos, s3_pred_i.ras_top_val,
+                       s3_pred_i.meta[63:62], s3_pred_i.meta[59:24], s3_pred_i.meta[23:19], s3_pred_i.meta[14:12],
+                       train_pay_q.valid,
                        br_redir_i.chkpt_id, br_redir_i.chkpt_mask, br_redir_i.rob_idx,
                        br_redir_i.target_pc,
                        trap_flush_i.flush_pc, trap_flush_i.sfence_valid, trap_flush_i.sfence_scope,

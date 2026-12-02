@@ -38,7 +38,7 @@ module core_ifu #(
   input  logic                  ifu_req_valid_i,
   output logic                  ifu_req_ready_o,
   input  logic [CORE_FTQ_W-1:0] ifu_req_ftq_idx_i,
-  input  bpu_pred_t             ifu_req_pred_i,
+  input  ftq_ifu_req_t          ifu_req_pred_i,
 
   // F2 Predecode Self-Redirect -> BPU/FTQ (matches core_ftq ifu_redir_* directly!)
   output logic                  ifu_redir_valid_o,
@@ -93,7 +93,7 @@ module core_ifu #(
     logic [63:0]           data64;
     logic                  word1_valid;
     logic                  exc_valid;
-    logic [3:0]            exc_code;
+    logic                  exc_is_pf;   // 1 = EXC_INSN_PAGE_FAULT, 0 = EXC_INSN_ACCESS_FAULT
     logic                  w1_err;      // Bus error specifically on word 1 of 2-word uncached fetch
     logic [CORE_FTQ_W-1:0] ftq_idx;
     logic [30:0]           start_pc;    // VA[31:1]
@@ -103,37 +103,37 @@ module core_ifu #(
   } f2_resp_t;
 
   // --------------------------------------------------------------------------
-  // Helper Immediate Decoders (Yosys/VCS-safe: no return inside function)
+  // Helper Immediate Decoders (halfword-aligned [31:1] -> 31-bit shared prefix adder!)
   // --------------------------------------------------------------------------
-  // Input: inst[31:12] -> J-type signed offset (bits [31:12] map to [19:0])
-  function automatic logic [31:0] decode_jal_imm(input logic [19:0] j);
+  // Input: inst[31:12] -> J-type signed halfword offset (bits [31:1])
+  function automatic logic [30:0] decode_jal_imm_hw(input logic [19:0] j);
     begin
-      decode_jal_imm = {{12{j[19]}}, j[7:0], j[8], j[18:9], 1'b0};
+      decode_jal_imm_hw = {{12{j[19]}}, j[7:0], j[8], j[18:9]};
     end
   endfunction
 
-  // Input: h[12:2] -> CJ-type signed offset (bits [12:2] map to [10:0])
-  function automatic logic [31:0] decode_cj_imm(input logic [10:0] c);
+  // Input: h[12:2] -> CJ-type signed halfword offset (bits [31:1])
+  function automatic logic [30:0] decode_cj_imm_hw(input logic [10:0] c);
     begin
-      decode_cj_imm = {{21{c[10]}}, c[6], c[8:7], c[4], c[5], c[0], c[9], c[3:1], 1'b0};
+      decode_cj_imm_hw = {{21{c[10]}}, c[6], c[8:7], c[4], c[5], c[0], c[9], c[3:1]};
     end
   endfunction
 
   // Architectural CFI predecode helper (detects BPU phantom predictions on VA reuse / SMC)
-  function automatic logic is_cfi_insn(input logic is_rvc, input logic [31:0] inst);
+  function automatic logic is_cfi_insn(input logic is_rvc, input logic [15:0] inst_lo);
     logic [6:0] op7;
     logic [1:0] cop;
     logic [2:0] cf3;
     begin
-      op7 = inst[6:0];
-      cop = inst[1:0];
-      cf3 = inst[15:13];
+      op7 = inst_lo[6:0];
+      cop = inst_lo[1:0];
+      cf3 = inst_lo[15:13];
       if (!is_rvc) begin
         is_cfi_insn = (op7 == 7'b1100011) || (op7 == 7'b1101111) || (op7 == 7'b1100111);
       end else begin
         is_cfi_insn = ((cop == 2'b01) && ((cf3 == 3'b001) || (cf3 == 3'b101) ||
                                           (cf3 == 3'b110) || (cf3 == 3'b111))) ||
-                      ((cop == 2'b10) && (cf3 == 3'b100) && (inst[6:2] == 5'd0) && (inst[11:7] != 5'd0));
+                      ((cop == 2'b10) && (cf3 == 3'b100) && (inst_lo[6:2] == 5'd0) && (inst_lo[11:7] != 5'd0));
       end
     end
   endfunction
@@ -151,71 +151,86 @@ module core_ifu #(
   logic [2:0]            resp_wr_q;
   logic [2:0]            resp_rd_q;
   logic [1:0]            f2_hw_off_q;
+  logic                  f0_has_space_q;
 
-  // Uncached 2-word BootROM assembly state
+  // Uncached 2-word BootROM assembly state (word-aligned [31:2])
   logic                  unc_active_q;
   logic                  unc_w1_pend_q;
-  logic [31:0]           unc_va_w1_q;
-  logic [31:0]           unc_pa_w1_q;
+  logic [29:0]           unc_va_w1_q;
+  logic [29:0]           unc_pa_w1_q;
   logic [31:0]           unc_w0_data_q;
   ic_meta_t              unc_meta_q;
 
-  // Cross-line / Cross-block / Cross-page 32-bit RVC buffer (xbuf)
+  // Cross-line / Cross-block / Cross-page 32-bit RVC buffer (xbuf; halfword-aligned [31:1])
   logic                  xbuf_valid_q;
   logic [15:0]           xbuf_lo16_q;
   logic [CORE_FTQ_W-1:0] xbuf_ftq_idx_q;
   logic [1:0]            xbuf_ftq_off_q;
-  logic [31:0]           xbuf_pc_q;
-  logic [31:0]           xbuf_hi_pc_q;
+  logic [30:0]           xbuf_pc_q;
+  logic [30:0]           xbuf_hi_pc_q;
   logic                  xbuf_pred_taken_q;
   logic                  xbuf_need_fetch_q;
   logic                  xbuf_hi_issued_q;
   logic                  xbuf_hi_ready_q;
   logic [15:0]           xbuf_hi16_q;
   logic                  xbuf_hi_err_q;
-  logic [3:0]            xbuf_hi_exc_code_q;
+  logic                  xbuf_hi_is_pf_q;
 
   // --------------------------------------------------------------------------
   // Global Flush & Unused Input Signal Hygiene
   // --------------------------------------------------------------------------
-  logic ext_flush;
-  logic f2_self_redir;
-  logic [31:0] f2_self_redir_pc;
+  logic                  ext_flush;
+  logic                  ifu_flush_local;
+  logic                  f2_self_redir;
+  logic [30:0]           f2_redir_base_hw;
+  logic [30:0]           f2_redir_off_hw;
+  logic [30:0]           f2_self_redir_pc_hw;
+  logic                  f2_redir_cout_unused;
   logic [CORE_FTQ_W-1:0] f2_self_redir_ftq_idx;
   logic [1:0]            f2_self_redir_cfi_off;
   logic                  f2_self_redir_is_rvc;
   logic [2:0]            f2_self_redir_cfi_type;
 
-  // 1-Cycle Registered F2 Predecode Redirect Outputs (0.0ns FFs into u_ftq & u_bpu,
-  // severing 10.35ns u_icache->u_ifu F2 bypass from u_bpu/u_tage_scl and u_ftq!)
+  // 1-Cycle Registered F2 Predecode Redirect Outputs (0.0ns FFs into u_ftq, u_bpu & u_icache!)
+  // Only ifu_redir_valid_q needs async reset; 41-bit payload maps to compact dfxtp!
   logic                  ifu_redir_valid_q;
-  logic [31:0]           ifu_redir_pc_q;
+  logic [30:0]           ifu_redir_pc_q;
   logic [CORE_FTQ_W-1:0] ifu_redir_ftq_idx_q;
   logic [1:0]            ifu_redir_cfi_off_q;
   logic                  ifu_redir_is_rvc_q;
   logic [2:0]            ifu_redir_cfi_type_q;
 
-  assign ext_flush = (br_redir_i.valid && br_redir_i.mispred) || trap_flush_i.flush_valid;
-  assign ic_kill_o = ext_flush || f2_self_redir || ifu_redir_valid_q;
+  assign ext_flush       = (br_redir_i.valid && br_redir_i.mispred) || trap_flush_i.flush_valid;
+  assign ifu_flush_local = ext_flush || f2_self_redir || ifu_redir_valid_q;
+  // Decouple ic_kill_o from combinational f2_self_redir (breaks u_icache -> u_ifu -> u_icache loop!)
+  assign ic_kill_o       = ext_flush || ifu_redir_valid_q;
 
   assign ifu_redir_valid_o    = ifu_redir_valid_q;
-  assign ifu_redir_pc_o       = ifu_redir_pc_q;
+  assign ifu_redir_pc_o       = {ifu_redir_pc_q, 1'b0};
   assign ifu_redir_ftq_idx_o  = ifu_redir_ftq_idx_q;
   assign ifu_redir_cfi_off_o  = ifu_redir_cfi_off_q;
   assign ifu_redir_is_rvc_o   = ifu_redir_is_rvc_q;
   assign ifu_redir_cfi_type_o = ifu_redir_cfi_type_q;
 
+  // Single shared 31-bit Kogge-Stone prefix adder for all F2 JAL/C.J/phantom redirect PCs!
+  core_prefix_adder #(.WIDTH(31)) u_f2_redir_add (
+    .a_i    (f2_redir_base_hw),
+    .b_i    (f2_redir_off_hw),
+    .cin_i  (1'b0),
+    .sum_o  (f2_self_redir_pc_hw),
+    .cout_o (f2_redir_cout_unused)
+  );
+
   logic unused_inputs;
   assign unused_inputs = &{
     1'b0,
+    f2_redir_cout_unused,
     itlb_ptw_busy_i,
     br_redir_i.chkpt_id, br_redir_i.chkpt_mask, br_redir_i.rob_idx,
     br_redir_i.ftq_idx, br_redir_i.ftq_offset, br_redir_i.is_rvc,
     br_redir_i.cfi_type, br_redir_i.actual_taken, br_redir_i.target_pc,
     trap_flush_i.flush_pc, trap_flush_i.sfence_valid, trap_flush_i.sfence_scope,
-    trap_flush_i.sfence_asid, trap_flush_i.sfence_vaddr, trap_flush_i.fencei_valid,
-    ifu_req_pred_i.valid, ifu_req_pred_i.cfi_type, ifu_req_pred_i.pred_target,
-    ifu_req_pred_i.ras_tos, ifu_req_pred_i.ras_top_val, ifu_req_pred_i.meta
+    trap_flush_i.sfence_asid, trap_flush_i.sfence_vaddr, trap_flush_i.fencei_valid
   };
 
   // --------------------------------------------------------------------------
@@ -233,16 +248,16 @@ module core_ifu #(
   assign f0_has_space    = ({1'b0, resp_cnt} + {1'b0, ic_inflight_cnt} < 4'd4);
   assign ic_meta_head    = ic_meta_q[ic_meta_rd_q[1:0]];
 
-  // Classify incoming ic_rsp_valid_i (strictly from registered core_icache F2 flops)
+  // Classify incoming ic_rsp_valid_i (strictly gated by !ifu_redir_valid_q to drop 1-cyc stale rsp)
   logic     ic_rsp_is_hi;
   logic     ic_rsp_is_unc_w0_ok;
   logic     ic_rsp_to_f2;
   f2_resp_t ic_rsp_entry;
 
   always_comb begin
-    ic_rsp_is_hi        = ic_rsp_valid_i && ic_meta_head.is_hi_fetch;
-    ic_rsp_is_unc_w0_ok = ic_rsp_valid_i && ic_meta_head.is_unc_w0 && !ic_rsp_err_i;
-    ic_rsp_to_f2        = ic_rsp_valid_i && !ic_rsp_is_hi && !ic_rsp_is_unc_w0_ok;
+    ic_rsp_is_hi        = ic_rsp_valid_i && !ifu_redir_valid_q && ic_meta_head.is_hi_fetch;
+    ic_rsp_is_unc_w0_ok = ic_rsp_valid_i && !ifu_redir_valid_q && ic_meta_head.is_unc_w0 && !ic_rsp_err_i;
+    ic_rsp_to_f2        = ic_rsp_valid_i && !ifu_redir_valid_q && !ic_rsp_is_hi && !ic_rsp_is_unc_w0_ok;
 
     ic_rsp_entry             = '0;
     ic_rsp_entry.ftq_idx     = ic_meta_head.ftq_idx;
@@ -255,20 +270,20 @@ module core_ifu #(
       ic_rsp_entry.data64      = {ic_rsp_data64_i[31:0], unc_w0_data_q};
       ic_rsp_entry.word1_valid = !ic_rsp_err_i;
       ic_rsp_entry.exc_valid   = 1'b0;
-      ic_rsp_entry.exc_code    = EXC_NONE;
+      ic_rsp_entry.exc_is_pf   = 1'b0;
       ic_rsp_entry.w1_err      = ic_rsp_err_i;
     end else if (ic_meta_head.is_unc_w0) begin
       // Only reaches here if word 0 itself errored
       ic_rsp_entry.data64      = 64'd0;
       ic_rsp_entry.word1_valid = 1'b0;
       ic_rsp_entry.exc_valid   = 1'b1;
-      ic_rsp_entry.exc_code    = EXC_INSN_ACCESS_FAULT;
+      ic_rsp_entry.exc_is_pf   = 1'b0;
       ic_rsp_entry.w1_err      = 1'b0;
     end else begin
       ic_rsp_entry.data64      = ic_rsp_data64_i;
       ic_rsp_entry.word1_valid = ic_rsp_word1_valid_i;
       ic_rsp_entry.exc_valid   = ic_rsp_err_i;
-      ic_rsp_entry.exc_code    = ic_rsp_err_i ? EXC_INSN_ACCESS_FAULT : EXC_NONE;
+      ic_rsp_entry.exc_is_pf   = 1'b0;
       ic_rsp_entry.w1_err      = 1'b0;
     end
   end
@@ -288,7 +303,7 @@ module core_ifu #(
   logic [15:0]  f2_xbuf_lo16;
   logic [CORE_FTQ_W-1:0] f2_xbuf_ftq_idx;
   logic [1:0]   f2_xbuf_ftq_off;
-  logic [31:0]  f2_xbuf_pc;
+  logic [30:0]  f2_xbuf_pc_hw;
   logic         f2_xbuf_pred_taken;
   logic         f2_clear_xbuf;
   logic         f2_xbuf_trigger_fetch;
@@ -299,8 +314,8 @@ module core_ifu #(
 
   always_comb begin
     // Local working variables
-    logic [31:0] entry_va;
     logic [15:0] s_hw [0:3];
+    logic [3:0]  hw_is_rvc;
     logic [2:0]  w0_hw_cnt;
     logic [2:0]  raw_hw_cnt;
     logic [2:0]  off0;
@@ -311,13 +326,13 @@ module core_ifu #(
     logic [2:0]  i0_len;
     logic        i0_straddle;
     logic [31:0] i0_inst;
-    logic [31:0] i0_pc;
+    logic [30:0] i0_pc_hw;
     logic        i0_bpu_taken;
     logic        i0_is_jal32;
     logic        i0_is_cj;
     logic        i0_is_cjal;
     logic        i0_f2_redir;
-    logic [31:0] i0_redir_pc;
+    logic [30:0] i0_redir_off_hw;
     logic [2:0]  i0_redir_type;
     logic        i0_taken;
     logic        i0_stop;
@@ -331,7 +346,7 @@ module core_ifu #(
     logic [2:0]  i1_len;
     logic        i1_straddle;
     logic [31:0] i1_inst;
-    logic [31:0] i1_pc;
+    logic [30:0] i1_pc_hw;
     logic        i1_bpu_taken;
     logic        i1_is_jal32;
     logic        i1_is_cj;
@@ -339,7 +354,7 @@ module core_ifu #(
     logic        i0_is_cfi, i0_cold_jal, i0_end_phantom, i0_phantom;
     logic        i1_is_cfi, i1_cold_jal, i1_end_phantom, i1_phantom;
     logic        i1_f2_redir;
-    logic [31:0] i1_redir_pc;
+    logic [30:0] i1_redir_off_hw;
     logic [2:0]  i1_redir_type;
     logic        i1_taken;
     logic        i1_stop;
@@ -349,7 +364,7 @@ module core_ifu #(
 
     logic [31:0] xbuf_inst32;
     logic        xbuf_is_jal32;
-    logic [31:0] xbuf_jal_pc;
+    logic [30:0] xbuf_jal_off_hw;
     logic [2:0]  xbuf_jal_type;
     logic        xbuf_hi_phantom;
     logic        i0_w1_hi_fault;
@@ -360,7 +375,8 @@ module core_ifu #(
     ibuf_enq_pkt_o[0]      = '0;
     ibuf_enq_pkt_o[1]      = '0;
     f2_self_redir          = 1'b0;
-    f2_self_redir_pc       = 32'd0;
+    f2_redir_base_hw       = xbuf_pc_q;
+    f2_redir_off_hw        = 31'd0;
     f2_self_redir_ftq_idx  = {CORE_FTQ_W{1'b0}};
     f2_self_redir_cfi_off  = 2'd0;
     f2_self_redir_is_rvc   = 1'b0;
@@ -372,29 +388,33 @@ module core_ifu #(
     f2_xbuf_lo16          = 16'd0;
     f2_xbuf_ftq_idx       = {CORE_FTQ_W{1'b0}};
     f2_xbuf_ftq_off       = 2'd0;
-    f2_xbuf_pc            = 32'd0;
+    f2_xbuf_pc_hw         = 31'd0;
     f2_xbuf_pred_taken    = 1'b0;
     f2_clear_xbuf         = 1'b0;
     f2_xbuf_trigger_fetch = 1'b0;
 
-    entry_va = {f2_entry.start_pc, 1'b0};
-
     // Shift raw 64-bit window by start_pc[0] (VA[1]) so s_hw[0] is at entry_va
     if (!f2_entry.start_pc[0]) begin
-      s_hw[0]   = f2_entry.data64[15:0];
-      s_hw[1]   = f2_entry.data64[31:16];
-      s_hw[2]   = f2_entry.data64[47:32];
-      s_hw[3]   = f2_entry.data64[63:48];
-      w0_hw_cnt = 3'd2;
+      s_hw[0]    = f2_entry.data64[15:0];
+      s_hw[1]    = f2_entry.data64[31:16];
+      s_hw[2]    = f2_entry.data64[47:32];
+      s_hw[3]    = f2_entry.data64[63:48];
+      w0_hw_cnt  = 3'd2;
       raw_hw_cnt = f2_entry.word1_valid ? 3'd4 : 3'd2;
     end else begin
-      s_hw[0]   = f2_entry.data64[31:16];
-      s_hw[1]   = f2_entry.data64[47:32];
-      s_hw[2]   = f2_entry.data64[63:48];
-      s_hw[3]   = 16'd0;
-      w0_hw_cnt = 3'd1;
+      s_hw[0]    = f2_entry.data64[31:16];
+      s_hw[1]    = f2_entry.data64[47:32];
+      s_hw[2]    = f2_entry.data64[63:48];
+      s_hw[3]    = 16'd0;
+      w0_hw_cnt  = 3'd1;
       raw_hw_cnt = f2_entry.word1_valid ? 3'd3 : 3'd1;
     end
+
+    // Parallel 4-bit RVC length predecode across all 4 shifted halfwords
+    hw_is_rvc[0] = ENABLE_RVC && (s_hw[0][1:0] != 2'b11);
+    hw_is_rvc[1] = ENABLE_RVC && (s_hw[1][1:0] != 2'b11);
+    hw_is_rvc[2] = ENABLE_RVC && (s_hw[2][1:0] != 2'b11);
+    hw_is_rvc[3] = ENABLE_RVC && (s_hw[3][1:0] != 2'b11);
 
     off0 = {1'b0, f2_hw_off_q};
     rem0 = (raw_hw_cnt > off0) ? (raw_hw_cnt - off0) : 3'd0;
@@ -406,14 +426,15 @@ module core_ifu #(
       default: begin i0_h0 = s_hw[3]; i0_h1 = 16'd0; end
     endcase
 
-    i0_is_rvc      = ENABLE_RVC && (i0_h0[1:0] != 2'b11);
+    i0_is_rvc      = hw_is_rvc[f2_hw_off_q];
     i0_len         = i0_is_rvc ? 3'd1 : 3'd2;
     i0_straddle    = !i0_is_rvc && (rem0 == 3'd1);
     i0_inst        = i0_is_rvc ? {16'd0, i0_h0} : {i0_h1, i0_h0};
-    i0_pc          = entry_va + {29'd0, f2_hw_off_q, 1'b0};
+    // 4-bit intra-line PC add (FTQ block never crosses 32B cache line -> zero carry into [30:4]!)
+    i0_pc_hw       = {f2_entry.start_pc[30:4], f2_entry.start_pc[3:0] + {2'b00, f2_hw_off_q}};
     i0_bpu_taken   = f2_entry.cfi_valid && f2_entry.pred_taken && (f2_entry.cfi_offset == f2_hw_off_q);
-    i0_is_cfi      = is_cfi_insn(i0_is_rvc, i0_inst);
-    i0_is_jal32    = !i0_is_rvc && (i0_inst[6:0] == 7'b1101111);
+    i0_is_cfi      = is_cfi_insn(i0_is_rvc, i0_h0);
+    i0_is_jal32    = !i0_is_rvc && (i0_h0[6:0] == 7'b1101111);
     i0_is_cjal     =  i0_is_rvc && (i0_h0[1:0] == 2'b01) && (i0_h0[15:13] == 3'b001);
     i0_is_cj       =  i0_is_rvc && (i0_h0[1:0] == 2'b01) && (i0_h0[15:13] == 3'b101);
     i0_cold_jal    = (i0_is_jal32 || i0_is_cj || i0_is_cjal) && !i0_bpu_taken;
@@ -425,11 +446,11 @@ module core_ifu #(
                      ({1'b0, f2_entry.cfi_offset} >= off1);
     i0_phantom     = !i0_cold_jal && ((i0_bpu_taken && !i0_is_cfi) || i0_stop || i0_end_phantom);
     i0_f2_redir    = i0_cold_jal || i0_phantom;
-    i0_redir_pc    = i0_cold_jal
-                     ? (i0_pc + (i0_is_rvc ? decode_cj_imm(i0_h0[12:2]) : decode_jal_imm(i0_inst[31:12])))
-                     : (i0_pc + (i0_is_rvc ? 32'd2 : 32'd4));
+    i0_redir_off_hw = i0_cold_jal
+                      ? (i0_is_rvc ? decode_cj_imm_hw(i0_h0[12:2]) : decode_jal_imm_hw(i0_inst[31:12]))
+                      : (i0_is_rvc ? 31'd1 : 31'd2);
     i0_redir_type  = i0_cold_jal
-                     ? ((i0_is_cjal || (i0_is_jal32 && ((i0_inst[11:7] == 5'd1) || (i0_inst[11:7] == 5'd5))))
+                     ? ((i0_is_cjal || (i0_is_jal32 && ((i0_h0[11:7] == 5'd1) || (i0_h0[11:7] == 5'd5))))
                         ? CFI_CALL : CFI_JAL)
                      : CFI_NONE;
     i0_taken       = i0_cold_jal || (i0_bpu_taken && i0_is_cfi);
@@ -442,14 +463,14 @@ module core_ifu #(
       default: begin i1_h0 = s_hw[3]; i1_h1 = 16'd0; end
     endcase
 
-    i1_is_rvc      = ENABLE_RVC && (i1_h0[1:0] != 2'b11);
+    i1_is_rvc      = hw_is_rvc[off1[1:0]];
     i1_len         = i1_is_rvc ? 3'd1 : 3'd2;
     i1_straddle    = !i1_is_rvc && (rem1 == 3'd1);
     i1_inst        = i1_is_rvc ? {16'd0, i1_h0} : {i1_h1, i1_h0};
-    i1_pc          = entry_va + {29'd0, off1[1:0], 1'b0};
+    i1_pc_hw       = {f2_entry.start_pc[30:4], f2_entry.start_pc[3:0] + {2'b00, off1[1:0]}};
     i1_bpu_taken   = f2_entry.cfi_valid && f2_entry.pred_taken && (f2_entry.cfi_offset == off1[1:0]);
-    i1_is_cfi      = is_cfi_insn(i1_is_rvc, i1_inst);
-    i1_is_jal32    = !i1_is_rvc && (i1_inst[6:0] == 7'b1101111);
+    i1_is_cfi      = is_cfi_insn(i1_is_rvc, i1_h0);
+    i1_is_jal32    = !i1_is_rvc && (i1_h0[6:0] == 7'b1101111);
     i1_is_cjal     =  i1_is_rvc && (i1_h0[1:0] == 2'b01) && (i1_h0[15:13] == 3'b001);
     i1_is_cj       =  i1_is_rvc && (i1_h0[1:0] == 2'b01) && (i1_h0[15:13] == 3'b101);
     i1_cold_jal    = (i1_is_jal32 || i1_is_cj || i1_is_cjal) && !i1_bpu_taken;
@@ -461,11 +482,11 @@ module core_ifu #(
                      ({1'b0, f2_entry.cfi_offset} >= off2);
     i1_phantom     = !i1_cold_jal && ((i1_bpu_taken && !i1_is_cfi) || i1_stop || i1_end_phantom);
     i1_f2_redir    = i1_cold_jal || i1_phantom;
-    i1_redir_pc    = i1_cold_jal
-                     ? (i1_pc + (i1_is_rvc ? decode_cj_imm(i1_h0[12:2]) : decode_jal_imm(i1_inst[31:12])))
-                     : (i1_pc + (i1_is_rvc ? 32'd2 : 32'd4));
+    i1_redir_off_hw = i1_cold_jal
+                      ? (i1_is_rvc ? decode_cj_imm_hw(i1_h0[12:2]) : decode_jal_imm_hw(i1_inst[31:12]))
+                      : (i1_is_rvc ? 31'd1 : 31'd2);
     i1_redir_type  = i1_cold_jal
-                     ? ((i1_is_cjal || (i1_is_jal32 && ((i1_inst[11:7] == 5'd1) || (i1_inst[11:7] == 5'd5))))
+                     ? ((i1_is_cjal || (i1_is_jal32 && ((i1_h0[11:7] == 5'd1) || (i1_h0[11:7] == 5'd5))))
                         ? CFI_CALL : CFI_JAL)
                      : CFI_NONE;
     i1_taken       = i1_cold_jal || (i1_bpu_taken && i1_is_cfi);
@@ -475,13 +496,13 @@ module core_ifu #(
     i1_w1_fault_block = f2_entry.w1_err && ((rem1 == 3'd0) || ((rem1 == 3'd1) && !i1_is_rvc));
 
     xbuf_inst32     = {f2_entry.data64[15:0], xbuf_lo16_q};
-    xbuf_is_jal32   = (xbuf_inst32[6:0] == 7'b1101111);
-    xbuf_jal_pc     = xbuf_pc_q + decode_jal_imm(xbuf_inst32[31:12]);
-    xbuf_jal_type   = ((xbuf_inst32[11:7] == 5'd1) || (xbuf_inst32[11:7] == 5'd5))
+    xbuf_is_jal32   = (xbuf_lo16_q[6:0] == 7'b1101111);
+    xbuf_jal_off_hw = decode_jal_imm_hw(xbuf_inst32[31:12]);
+    xbuf_jal_type   = ((xbuf_lo16_q[11:7] == 5'd1) || (xbuf_lo16_q[11:7] == 5'd5))
                       ? CFI_CALL : CFI_JAL;
-    xbuf_hi_phantom = !xbuf_hi_err_q && xbuf_pred_taken_q && !is_cfi_insn(1'b0, {xbuf_hi16_q, xbuf_lo16_q});
+    xbuf_hi_phantom = !xbuf_hi_err_q && xbuf_pred_taken_q && !is_cfi_insn(1'b0, xbuf_lo16_q);
 
-    if (!ext_flush) begin
+    if (!ext_flush && !ifu_redir_valid_q) begin
       if (xbuf_valid_q) begin
         // ------------------------------------------------------------------
         // Mode 1: Completing a straddling 32-bit instruction in cross_line_buf
@@ -498,14 +519,17 @@ module core_ifu #(
             ibuf_enq_pkt_o[0].is_ftq_end  = 1'b1;
             ibuf_enq_pkt_o[0].pred_taken  = xbuf_hi_phantom ? 1'b0 : xbuf_pred_taken_q;
             ibuf_enq_pkt_o[0].exc_valid   = xbuf_hi_err_q;
-            ibuf_enq_pkt_o[0].exc_code    = xbuf_hi_err_q ? xbuf_hi_exc_code_q : EXC_NONE;
+            ibuf_enq_pkt_o[0].exc_code    = xbuf_hi_err_q
+                                            ? (xbuf_hi_is_pf_q ? EXC_INSN_PAGE_FAULT : EXC_INSN_ACCESS_FAULT)
+                                            : EXC_NONE;
             ibuf_enq_pkt_o[0].exc_hi_half = xbuf_hi_err_q;
 
             if (ibuf_enq_ready_i[0]) begin
               f2_clear_xbuf = 1'b1;
               if (xbuf_hi_phantom) begin
                 f2_self_redir          = 1'b1;
-                f2_self_redir_pc       = xbuf_pc_q + 32'd4;
+                f2_redir_base_hw       = xbuf_pc_q;
+                f2_redir_off_hw        = 31'd2;
                 f2_self_redir_ftq_idx  = xbuf_ftq_idx_q;
                 f2_self_redir_cfi_off  = xbuf_ftq_off_q;
                 f2_self_redir_is_rvc   = 1'b0;
@@ -515,7 +539,7 @@ module core_ifu #(
           end
         end else if (f2_valid) begin
           // Sub-mode 1B: Sequential splice with next FTQ block at xbuf_hi_pc_q
-          if (entry_va == xbuf_hi_pc_q) begin
+          if (f2_entry.start_pc == xbuf_hi_pc_q) begin
             if (f2_entry.exc_valid) begin
               // Upper half faulted (e.g., 4 KiB cross-page iTLB Page Fault!)
               ibuf_enq_valid_o              = 2'b01;
@@ -527,7 +551,7 @@ module core_ifu #(
               ibuf_enq_pkt_o[0].is_ftq_end  = 1'b1;
               ibuf_enq_pkt_o[0].pred_taken  = 1'b0;
               ibuf_enq_pkt_o[0].exc_valid   = 1'b1;
-              ibuf_enq_pkt_o[0].exc_code    = f2_entry.exc_code;
+              ibuf_enq_pkt_o[0].exc_code    = f2_entry.exc_is_pf ? EXC_INSN_PAGE_FAULT : EXC_INSN_ACCESS_FAULT;
               ibuf_enq_pkt_o[0].exc_hi_half = 1'b1;
 
               if (ibuf_enq_ready_i[0]) begin
@@ -553,7 +577,8 @@ module core_ifu #(
                 f2_clear_xbuf = 1'b1;
                 if (xbuf_is_jal32) begin
                   f2_self_redir          = 1'b1;
-                  f2_self_redir_pc       = xbuf_jal_pc;
+                  f2_redir_base_hw       = xbuf_pc_q;
+                  f2_redir_off_hw        = xbuf_jal_off_hw;
                   f2_self_redir_ftq_idx  = xbuf_ftq_idx_q;
                   f2_self_redir_cfi_off  = xbuf_ftq_off_q;
                   f2_self_redir_is_rvc   = 1'b0;
@@ -587,7 +612,7 @@ module core_ifu #(
           ibuf_enq_pkt_o[0].is_ftq_end  = 1'b1;
           ibuf_enq_pkt_o[0].pred_taken  = 1'b0;
           ibuf_enq_pkt_o[0].exc_valid   = 1'b1;
-          ibuf_enq_pkt_o[0].exc_code    = f2_entry.exc_code;
+          ibuf_enq_pkt_o[0].exc_code    = f2_entry.exc_is_pf ? EXC_INSN_PAGE_FAULT : EXC_INSN_ACCESS_FAULT;
           ibuf_enq_pkt_o[0].exc_hi_half = 1'b0;
 
           if (ibuf_enq_ready_i[0]) begin
@@ -636,7 +661,7 @@ module core_ifu #(
           f2_xbuf_lo16       = i0_h0;
           f2_xbuf_ftq_idx    = f2_entry.ftq_idx;
           f2_xbuf_ftq_off    = f2_hw_off_q;
-          f2_xbuf_pc         = i0_pc;
+          f2_xbuf_pc_hw      = i0_pc_hw;
           f2_xbuf_pred_taken = i0_bpu_taken;
           f2_block_done      = 1'b1;
           f2_next_hw_off     = 2'd0;
@@ -657,7 +682,8 @@ module core_ifu #(
           if (ibuf_enq_ready_i[0]) begin
             if (i0_f2_redir) begin
               f2_self_redir          = 1'b1;
-              f2_self_redir_pc       = i0_redir_pc;
+              f2_redir_base_hw       = i0_pc_hw;
+              f2_redir_off_hw        = i0_redir_off_hw;
               f2_self_redir_ftq_idx  = f2_entry.ftq_idx;
               f2_self_redir_cfi_off  = f2_hw_off_q;
               f2_self_redir_is_rvc   = i0_is_rvc;
@@ -691,7 +717,7 @@ module core_ifu #(
             f2_xbuf_lo16       = i1_h0;
             f2_xbuf_ftq_idx    = f2_entry.ftq_idx;
             f2_xbuf_ftq_off    = off1[1:0];
-            f2_xbuf_pc         = i1_pc;
+            f2_xbuf_pc_hw      = i1_pc_hw;
             f2_xbuf_pred_taken = i1_bpu_taken;
             f2_block_done      = 1'b1;
             f2_next_hw_off     = 2'd0;
@@ -725,7 +751,8 @@ module core_ifu #(
             // Both lanes accepted
             if (i1_f2_redir) begin
               f2_self_redir          = 1'b1;
-              f2_self_redir_pc       = i1_redir_pc;
+              f2_redir_base_hw       = i1_pc_hw;
+              f2_redir_off_hw        = i1_redir_off_hw;
               f2_self_redir_ftq_idx  = f2_entry.ftq_idx;
               f2_self_redir_cfi_off  = off1[1:0];
               f2_self_redir_is_rvc   = i1_is_rvc;
@@ -759,7 +786,6 @@ module core_ifu #(
 
   logic       itlb_fault_any;
   logic       itlb_ok_hit;
-  logic [3:0] itlb_exc_code;
 
   logic [31:0] f0_ftq_va;
   logic        f0_ftq_uncached;
@@ -778,7 +804,6 @@ module core_ifu #(
 
   assign itlb_fault_any = itlb_rsp_fault_i || itlb_rsp_access_fault_i;
   assign itlb_ok_hit    = itlb_rsp_hit_i && !itlb_fault_any;
-  assign itlb_exc_code  = itlb_rsp_fault_i ? EXC_INSN_PAGE_FAULT : EXC_INSN_ACCESS_FAULT;
 
   assign f0_ftq_va          = {ifu_req_pred_i.start_pc, 1'b0};
   assign f0_ftq_uncached    = !itlb_rsp_paddr_i[31];
@@ -790,13 +815,17 @@ module core_ifu #(
 
   assign f0_do_hi_fetch = xbuf_valid_q && xbuf_need_fetch_q && !xbuf_hi_issued_q;
   assign f0_do_unc_w1   = !f0_do_hi_fetch && unc_w1_pend_q;
-  assign f0_do_ftq      = !f0_do_hi_fetch && !unc_active_q && ifu_req_valid_i && f0_has_space;
+  // Use registered f0_has_space_q (0.21ns FF!) to cut PAIR_20 u_ifu -> u_memblock -> u_ptw!
+  assign f0_do_ftq      = !f0_do_hi_fetch && !unc_active_q && ifu_req_valid_i && f0_has_space_q;
 
   always_comb begin
     itlb_req_valid_o   = 1'b0;
     itlb_req_vaddr_o   = f0_ftq_va;
     ic_req_valid_o     = 1'b0;
-    ic_req_va_o        = f0_ftq_va;
+    // Unconditional VIPT VA mux straight from registered FTQ/xbuf/unc flops:
+    // decouples I-Cache SRAM addr0/addr1 from iTLB+PMA, ext_flush, and ic_kill_o!
+    ic_req_va_o        = f0_do_hi_fetch ? {xbuf_hi_pc_q, 1'b0} :
+                         (f0_do_unc_w1  ? {unc_va_w1_q, 2'b00} : f0_ftq_va);
     ic_req_pa_o        = itlb_rsp_paddr_i;
     ic_req_uncached_o  = 1'b0;
     ifu_req_ready_o    = 1'b0;
@@ -813,7 +842,7 @@ module core_ifu #(
     // (decoupled from ext_flush so ROB trap_flush / EX0 br_redir never enter iTLB!)
     if (f0_do_hi_fetch) begin
       itlb_req_valid_o = 1'b1;
-      itlb_req_vaddr_o = xbuf_hi_pc_q;
+      itlb_req_vaddr_o = {xbuf_hi_pc_q, 1'b0};
     end else if (!f0_do_unc_w1 && f0_do_ftq) begin
       itlb_req_valid_o = 1'b1;
       itlb_req_vaddr_o = f0_ftq_va;
@@ -827,10 +856,9 @@ module core_ifu #(
             f0_hi_tlb_fault = 1'b1;
           end else if (itlb_ok_hit && (ic_inflight_cnt < 3'd4)) begin
             ic_req_valid_o          = 1'b1;
-            ic_req_va_o             = xbuf_hi_pc_q;
             ic_req_pa_o             = itlb_rsp_paddr_i;
             ic_req_uncached_o       = !itlb_rsp_paddr_i[31];
-            ic_req_meta.start_pc    = xbuf_hi_pc_q[31:1];
+            ic_req_meta.start_pc    = xbuf_hi_pc_q;
             ic_req_meta.is_hi_fetch = 1'b1;
             f0_hi_ic_fire           = ic_req_ready_i;
           end
@@ -839,8 +867,7 @@ module core_ifu #(
         // Priority 2: Word 1 of active 2-word uncached BootROM fetch (same 4 KiB page)
         if (!ic_kill_o && (ic_inflight_cnt < 3'd4)) begin
           ic_req_valid_o        = 1'b1;
-          ic_req_va_o           = unc_va_w1_q;
-          ic_req_pa_o           = unc_pa_w1_q;
+          ic_req_pa_o           = {unc_pa_w1_q, 2'b00};
           ic_req_uncached_o     = 1'b1;
           ic_req_meta           = unc_meta_q;
           ic_req_meta.is_unc_w0 = 1'b0;
@@ -856,7 +883,7 @@ module core_ifu #(
               ifu_req_ready_o          = 1'b1;
               f0_ftq_fault_push        = 1'b1;
               f0_fault_entry.exc_valid = 1'b1;
-              f0_fault_entry.exc_code  = itlb_exc_code;
+              f0_fault_entry.exc_is_pf = itlb_rsp_fault_i;
               f0_fault_entry.ftq_idx    = ifu_req_ftq_idx_i;
               f0_fault_entry.start_pc   = ifu_req_pred_i.start_pc;
               f0_fault_entry.cfi_valid  = ifu_req_pred_i.cfi_valid;
@@ -865,7 +892,6 @@ module core_ifu #(
             end
           end else if (itlb_ok_hit) begin
             ic_req_valid_o         = 1'b1;
-            ic_req_va_o            = f0_ftq_va;
             ic_req_pa_o            = itlb_rsp_paddr_i;
             ic_req_uncached_o      = f0_ftq_uncached;
             ic_req_meta.ftq_idx    = ifu_req_ftq_idx_i;
@@ -884,7 +910,7 @@ module core_ifu #(
     end
   end
 
-  assign ic_req_fire = ic_req_valid_o && ic_req_ready_i && !ic_kill_o;
+  assign ic_req_fire = ic_req_valid_o && ic_req_ready_i && !ifu_flush_local;
 
   // --------------------------------------------------------------------------
   // Response Queue Push / Pop Arbitration
@@ -895,10 +921,25 @@ module core_ifu #(
   f2_resp_t resp_push_data;
 
   assign f2_consume_bypass = f2_from_bypass && f2_block_done;
-  assign resp_push         = !ic_kill_o && (f0_ftq_fault_push ||
+  assign resp_push         = !ifu_flush_local && (f0_ftq_fault_push ||
                              (ic_rsp_to_f2 && (!resp_empty || !f2_consume_bypass)));
-  assign resp_pop          = !ic_kill_o && !resp_empty && f2_block_done;
+  assign resp_pop          = !ifu_flush_local && !resp_empty && f2_block_done;
   assign resp_push_data    = f0_ftq_fault_push ? f0_fault_entry : ic_rsp_entry;
+
+  // Next pointer values for registered f0_has_space_q
+  logic [2:0] ic_meta_wr_next;
+  logic [2:0] ic_meta_rd_next;
+  logic [2:0] resp_wr_next;
+  logic [2:0] resp_rd_next;
+  logic [2:0] ic_inflight_next;
+  logic [2:0] resp_cnt_next;
+
+  assign ic_meta_wr_next  = ic_req_fire    ? (ic_meta_wr_q + 3'd1) : ic_meta_wr_q;
+  assign ic_meta_rd_next  = ic_rsp_valid_i ? (ic_meta_rd_q + 3'd1) : ic_meta_rd_q;
+  assign resp_wr_next     = resp_push      ? (resp_wr_q + 3'd1)    : resp_wr_q;
+  assign resp_rd_next     = resp_pop       ? (resp_rd_q + 3'd1)    : resp_rd_q;
+  assign ic_inflight_next = ic_meta_wr_next - ic_meta_rd_next;
+  assign resp_cnt_next    = resp_wr_next - resp_rd_next;
 
   // --------------------------------------------------------------------------
   // Sequential Control Registers (async reset)
@@ -910,39 +951,31 @@ module core_ifu #(
       resp_wr_q         <= 3'd0;
       resp_rd_q         <= 3'd0;
       f2_hw_off_q       <= 2'd0;
+      f0_has_space_q    <= 1'b1;
       unc_active_q      <= 1'b0;
       unc_w1_pend_q     <= 1'b0;
       xbuf_valid_q      <= 1'b0;
       xbuf_need_fetch_q <= 1'b0;
-      xbuf_hi_issued_q     <= 1'b0;
-      xbuf_hi_ready_q      <= 1'b0;
-      ifu_redir_valid_q    <= 1'b0;
-      ifu_redir_pc_q       <= 32'd0;
-      ifu_redir_ftq_idx_q  <= {CORE_FTQ_W{1'b0}};
-      ifu_redir_cfi_off_q  <= 2'd0;
-      ifu_redir_is_rvc_q   <= 1'b0;
-      ifu_redir_cfi_type_q <= CFI_NONE;
+      xbuf_hi_issued_q  <= 1'b0;
+      xbuf_hi_ready_q   <= 1'b0;
+      ifu_redir_valid_q <= 1'b0;
     end else begin
       if (ext_flush) begin
         ifu_redir_valid_q <= 1'b0;
       end else if (f2_self_redir) begin
-        ifu_redir_valid_q    <= 1'b1;
-        ifu_redir_pc_q       <= f2_self_redir_pc;
-        ifu_redir_ftq_idx_q  <= f2_self_redir_ftq_idx;
-        ifu_redir_cfi_off_q  <= f2_self_redir_cfi_off;
-        ifu_redir_is_rvc_q   <= f2_self_redir_is_rvc;
-        ifu_redir_cfi_type_q <= f2_self_redir_cfi_type;
+        ifu_redir_valid_q <= 1'b1;
       end else begin
         ifu_redir_valid_q <= 1'b0;
       end
 
-      if (ic_kill_o) begin
-        // Flush all speculative IFU state (both external flush and F2 self-redirect)
+      if (ifu_flush_local) begin
+        // Flush all speculative IFU state (external flush, F2 self-redirect, or 1-cyc redir shadow)
         ic_meta_wr_q      <= 3'd0;
         ic_meta_rd_q      <= 3'd0;
         resp_wr_q         <= 3'd0;
         resp_rd_q         <= 3'd0;
         f2_hw_off_q       <= 2'd0;
+        f0_has_space_q    <= 1'b1;
         unc_active_q      <= 1'b0;
         unc_w1_pend_q     <= 1'b0;
         xbuf_valid_q      <= 1'b0;
@@ -950,63 +983,54 @@ module core_ifu #(
         xbuf_hi_issued_q  <= 1'b0;
         xbuf_hi_ready_q   <= 1'b0;
       end else begin
-      // 1. In-flight I-Cache metadata FIFO pointers
-      if (ic_req_fire) begin
-        ic_meta_wr_q <= ic_meta_wr_q + 3'd1;
-      end
-      if (ic_rsp_valid_i) begin
-        ic_meta_rd_q <= ic_meta_rd_q + 3'd1;
-      end
+        // 1. In-flight I-Cache metadata & F2 response FIFO pointers + space flag
+        ic_meta_wr_q   <= ic_meta_wr_next;
+        ic_meta_rd_q   <= ic_meta_rd_next;
+        resp_wr_q      <= resp_wr_next;
+        resp_rd_q      <= resp_rd_next;
+        f0_has_space_q <= ({1'b0, resp_cnt_next} + {1'b0, ic_inflight_next} < 4'd4);
+        f2_hw_off_q    <= f2_next_hw_off;
 
-      // 2. Response FIFO pointers & halfword cursor
-      if (resp_push) begin
-        resp_wr_q <= resp_wr_q + 3'd1;
-      end
-      if (resp_pop) begin
-        resp_rd_q <= resp_rd_q + 3'd1;
-      end
-      f2_hw_off_q <= f2_next_hw_off;
-
-      // 3. Uncached 2-word fetch FSM flags
-      if (f0_ftq_unc_w0_fire) begin
-        unc_active_q  <= 1'b1;
-        unc_w1_pend_q <= 1'b0;
-      end else if (ic_rsp_valid_i && ic_meta_head.is_unc_w0) begin
-        if (ic_rsp_err_i) begin
-          unc_active_q  <= 1'b0;
+        // 2. Uncached 2-word fetch FSM flags
+        if (f0_ftq_unc_w0_fire) begin
+          unc_active_q  <= 1'b1;
           unc_w1_pend_q <= 1'b0;
-        end else begin
-          unc_w1_pend_q <= 1'b1;
+        end else if (ic_rsp_valid_i && ic_meta_head.is_unc_w0) begin
+          if (ic_rsp_err_i) begin
+            unc_active_q  <= 1'b0;
+            unc_w1_pend_q <= 1'b0;
+          end else begin
+            unc_w1_pend_q <= 1'b1;
+          end
+        end else if (f0_unc_w1_fire) begin
+          unc_w1_pend_q <= 1'b0;
+        end else if (ic_rsp_valid_i && ic_meta_head.is_unc_w1) begin
+          unc_active_q <= 1'b0;
         end
-      end else if (f0_unc_w1_fire) begin
-        unc_w1_pend_q <= 1'b0;
-      end else if (ic_rsp_valid_i && ic_meta_head.is_unc_w1) begin
-        unc_active_q <= 1'b0;
-      end
 
-      // 4. Cross-line 32-bit RVC buffer flags
-      if (f2_set_xbuf) begin
-        xbuf_valid_q      <= 1'b1;
-        xbuf_need_fetch_q <= f2_xbuf_pred_taken;
-        xbuf_hi_issued_q  <= 1'b0;
-        xbuf_hi_ready_q   <= 1'b0;
-      end else if (f2_clear_xbuf) begin
-        xbuf_valid_q      <= 1'b0;
-        xbuf_need_fetch_q <= 1'b0;
-        xbuf_hi_issued_q  <= 1'b0;
-        xbuf_hi_ready_q   <= 1'b0;
-      end else begin
-        if (f2_xbuf_trigger_fetch) begin
-          xbuf_need_fetch_q <= 1'b1;
+        // 3. Cross-line 32-bit RVC buffer flags
+        if (f2_set_xbuf) begin
+          xbuf_valid_q      <= 1'b1;
+          xbuf_need_fetch_q <= f2_xbuf_pred_taken;
           xbuf_hi_issued_q  <= 1'b0;
           xbuf_hi_ready_q   <= 1'b0;
-        end
-        if (f0_hi_tlb_fault) begin
-          xbuf_hi_issued_q <= 1'b1;
-          xbuf_hi_ready_q  <= 1'b1;
-        end else if (f0_hi_ic_fire) begin
-          xbuf_hi_issued_q <= 1'b1;
-        end
+        end else if (f2_clear_xbuf) begin
+          xbuf_valid_q      <= 1'b0;
+          xbuf_need_fetch_q <= 1'b0;
+          xbuf_hi_issued_q  <= 1'b0;
+          xbuf_hi_ready_q   <= 1'b0;
+        end else begin
+          if (f2_xbuf_trigger_fetch) begin
+            xbuf_need_fetch_q <= 1'b1;
+            xbuf_hi_issued_q  <= 1'b0;
+            xbuf_hi_ready_q   <= 1'b0;
+          end
+          if (f0_hi_tlb_fault) begin
+            xbuf_hi_issued_q <= 1'b1;
+            xbuf_hi_ready_q  <= 1'b1;
+          end else if (f0_hi_ic_fire) begin
+            xbuf_hi_issued_q <= 1'b1;
+          end
           if (ic_rsp_is_hi) begin
             xbuf_hi_ready_q <= 1'b1;
           end
@@ -1019,7 +1043,14 @@ module core_ifu #(
   // Payload & Queue Storage Registers (NO async reset -> SKY130A dfxtp_2)
   // --------------------------------------------------------------------------
   always_ff @(posedge clk_i) begin
-    if (!ic_kill_o) begin
+    if (!ext_flush && f2_self_redir) begin
+      ifu_redir_pc_q       <= f2_self_redir_pc_hw;
+      ifu_redir_ftq_idx_q  <= f2_self_redir_ftq_idx;
+      ifu_redir_cfi_off_q  <= f2_self_redir_cfi_off;
+      ifu_redir_is_rvc_q   <= f2_self_redir_is_rvc;
+      ifu_redir_cfi_type_q <= f2_self_redir_cfi_type;
+    end
+    if (!ifu_flush_local) begin
       if (ic_req_fire) begin
         ic_meta_q[ic_meta_wr_q[1:0]] <= ic_req_meta;
       end
@@ -1029,8 +1060,8 @@ module core_ifu #(
       if (f0_ftq_unc_w0_fire) begin
         // f0_ftq_need_unc_w1 guarantees va[4:2] != 3'b111 (same 32B line -> 3-bit increment,
         // zero carry, cuts 6.0ns 30-bit ripple adder off u_itlb -> unc_pa_w1_q!)
-        unc_va_w1_q <= {f0_ftq_va[31:5],       f0_ftq_va[4:2] + 3'd1,       2'b00};
-        unc_pa_w1_q <= {itlb_rsp_paddr_i[31:5], itlb_rsp_paddr_i[4:2] + 3'd1, 2'b00};
+        unc_va_w1_q <= {f0_ftq_va[31:5],       f0_ftq_va[4:2] + 3'd1};
+        unc_pa_w1_q <= {itlb_rsp_paddr_i[31:5], itlb_rsp_paddr_i[4:2] + 3'd1};
         unc_meta_q  <= ic_req_meta;
       end
       if (ic_rsp_is_unc_w0_ok) begin
@@ -1040,18 +1071,18 @@ module core_ifu #(
         xbuf_lo16_q       <= f2_xbuf_lo16;
         xbuf_ftq_idx_q    <= f2_xbuf_ftq_idx;
         xbuf_ftq_off_q    <= f2_xbuf_ftq_off;
-        xbuf_pc_q         <= f2_xbuf_pc;
-        xbuf_hi_pc_q      <= f2_xbuf_pc + 32'd2;
+        xbuf_pc_q         <= f2_xbuf_pc_hw;
+        xbuf_hi_pc_q      <= f2_xbuf_pc_hw + 31'd1;
         xbuf_pred_taken_q <= f2_xbuf_pred_taken;
       end
       if (f0_hi_tlb_fault) begin
-        xbuf_hi16_q        <= 16'd0;
-        xbuf_hi_err_q      <= 1'b1;
-        xbuf_hi_exc_code_q <= itlb_exc_code;
+        xbuf_hi16_q     <= 16'd0;
+        xbuf_hi_err_q   <= 1'b1;
+        xbuf_hi_is_pf_q <= itlb_rsp_fault_i;
       end else if (ic_rsp_is_hi) begin
-        xbuf_hi16_q        <= ic_rsp_data64_i[15:0];
-        xbuf_hi_err_q      <= ic_rsp_err_i;
-        xbuf_hi_exc_code_q <= EXC_INSN_ACCESS_FAULT;
+        xbuf_hi16_q     <= ic_rsp_data64_i[15:0];
+        xbuf_hi_err_q   <= ic_rsp_err_i;
+        xbuf_hi_is_pf_q <= 1'b0;
       end
     end
   end
@@ -1060,18 +1091,23 @@ module core_ifu #(
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       // idle in reset
-    end else if (!ic_kill_o) begin
-      if (ic_rsp_valid_i && (ic_inflight_cnt == 3'd0)) begin
-        $fatal(1, "core_ifu: ic_rsp_valid_i received with empty ic_meta_q");
+    end else begin
+      if (f0_has_space_q !== f0_has_space) begin
+        $fatal(1, "core_ifu: f0_has_space_q=%b != f0_has_space=%b", f0_has_space_q, f0_has_space);
       end
-      if (ic_req_fire && (ic_inflight_cnt == 3'd4)) begin
-        $fatal(1, "core_ifu: ic_meta_q overflow");
-      end
-      if (resp_push && !resp_pop && (resp_cnt == 3'd4)) begin
-        $fatal(1, "core_ifu: resp_q overflow");
-      end
-      if (f0_ftq_fault_push && ic_rsp_to_f2) begin
-        $fatal(1, "core_ifu: simultaneous f0_ftq_fault_push and ic_rsp_to_f2");
+      if (!ifu_flush_local) begin
+        if (ic_rsp_valid_i && (ic_inflight_cnt == 3'd0)) begin
+          $fatal(1, "core_ifu: ic_rsp_valid_i received with empty ic_meta_q");
+        end
+        if (ic_req_fire && (ic_inflight_cnt == 3'd4)) begin
+          $fatal(1, "core_ifu: ic_meta_q overflow");
+        end
+        if (resp_push && !resp_pop && (resp_cnt == 3'd4)) begin
+          $fatal(1, "core_ifu: resp_q overflow");
+        end
+        if (f0_ftq_fault_push && ic_rsp_to_f2) begin
+          $fatal(1, "core_ifu: simultaneous f0_ftq_fault_push and ic_rsp_to_f2");
+        end
       end
     end
   end

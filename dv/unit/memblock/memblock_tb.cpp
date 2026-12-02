@@ -164,11 +164,11 @@ struct TrapFlush {
 
   void pack(uint32_t* w) const {
     w_clear(w, 3);
-    w_set(w, 77, 1, flush_valid ? 1 : 0);
-    w_set(w, 44, 1, sfence_valid ? 1 : 0);
-    w_set(w, 42, 2, sfence_scope);
-    w_set(w, 33, 9, sfence_asid);
-    w_set(w, 1, 32, sfence_vaddr);
+    w_set(w, 65, 1, flush_valid ? 1 : 0);
+    w_set(w, 32, 1, sfence_valid ? 1 : 0);
+    w_set(w, 30, 2, sfence_scope);
+    w_set(w, 21, 9, sfence_asid);
+    w_set(w, 1, 20, (sfence_vaddr >> 12) & 0xFFFFFu);
     w_set(w, 0, 1, fencei_valid ? 1 : 0);
   }
 };
@@ -309,8 +309,10 @@ struct MemblockHarness {
   uint64_t mmio_reads = 0;
   uint64_t mmio_writes = 0;
 
-  // Captured writebacks
+  // Captured writebacks & 1-cycle pipelined wakeup expectation (matches mem_wkp_valid_q!)
   std::vector<CdbWb> wb_log;
+  bool     exp_wkp_q = false;
+  uint32_t exp_wkp_pd_q = 0;
 
   // Current CSR state
   CsrLive csr;
@@ -363,6 +365,8 @@ struct MemblockHarness {
   void reset() {
     ram.clear();
     mmio_mem.clear();
+    exp_wkp_q = false;
+    exp_wkp_pd_q = 0;
     wb_log.clear();
     rd_active = false;
     wr_beat = 0;
@@ -426,19 +430,29 @@ struct MemblockHarness {
     dut->clk_i = 0;
     dut->eval();
 
-    // Observe writeback & check wakeup invariant BEFORE posedge
+    // Observe writeback & check 1-cycle pipelined wakeup invariant BEFORE posedge
     if (capture_wb) {
-      CdbWb wb = unpack_wb(dut);
-      if (wb.valid) {
-        bool exp_wkp = wb.rd_en && !wb.exc_valid && (wb.pd != 0);
-        if (dut->mem_wkp_valid_o != exp_wkp || (exp_wkp && dut->mem_wkp_pd_o != wb.pd)) {
-          std::fprintf(stderr, "[FAIL] cyc=%llu wkp mismatch: got(v=%d pd=%u) exp(v=%d pd=%u)\n",
-                       (unsigned long long)cycle, dut->mem_wkp_valid_o, dut->mem_wkp_pd_o,
-                       exp_wkp ? 1 : 0, wb.pd);
-          std::exit(1);
-        }
-        wb_log.push_back(wb);
+      if (dut->mem_wkp_valid_o != (exp_wkp_q ? 1 : 0) ||
+          (exp_wkp_q && dut->mem_wkp_pd_o != exp_wkp_pd_q)) {
+        std::fprintf(stderr, "[FAIL] cyc=%llu wkp mismatch: got(v=%d pd=%u) exp(v=%d pd=%u)\n",
+                     (unsigned long long)cycle, dut->mem_wkp_valid_o, dut->mem_wkp_pd_o,
+                     exp_wkp_q ? 1 : 0, exp_wkp_pd_q);
+        std::exit(1);
       }
+      CdbWb wb = unpack_wb(dut);
+      bool flush_now = w_get(dut->trap_flush_i, 65, 1) != 0;
+      bool br_mis    = ((dut->br_redir_i >> 53) & 3u) == 3u;
+      if (wb.valid) {
+        wb_log.push_back(wb);
+        exp_wkp_q    = !flush_now && !br_mis && wb.rd_en && !wb.exc_valid && (wb.pd != 0);
+        exp_wkp_pd_q = wb.pd;
+      } else {
+        exp_wkp_q    = false;
+        exp_wkp_pd_q = 0;
+      }
+    } else {
+      exp_wkp_q    = false;
+      exp_wkp_pd_q = 0;
     }
 
     // Sample bus handshakes before posedge

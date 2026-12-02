@@ -133,19 +133,48 @@ module core_csr #(
     end
   end
 
-  // Trap delegation & vector computation
-  logic trap_to_s;
+  // Registered interrupt pending export (1-cycle pipeline cuts external irq_*_i and
+  // mstatus/mie/mideleg/priv combinational fanout out of u_rob -> trap_flush -> whole chip;
+  // cleared on any trap/MRET/SRET/CSR-write so stale IRQ can never double-fire!)
+  logic       irq_pending_q;
+  logic [3:0] irq_cause_q;
+  logic       irq_to_s_q;
+
+  // Trap delegation & vector computation (T1-8: decouple 30-bit vectored-IRQ adder from
+  // external trap_cause_i using local 0.0ns irq_cause_q/irq_to_s_q; sync traps never vector!)
+  logic        exc_to_s;
+  logic        trap_to_s;
+  logic [31:0] irq_tvec;
+  logic [31:0] irq_vec_pc;
+  logic [31:0] exc_pc;
+
   always_comb begin
-    logic [31:0] tvec;
-    trap_to_s = (priv_q <= PRIV_S) &&
-                (trap_is_irq_i ? mideleg_q[{1'b0, trap_cause_i}] : medeleg_q[{1'b0, trap_cause_i}]);
-    tvec      = trap_to_s ? stvec_q : mtvec_q;
-    if (trap_is_irq_i && (tvec[1:0] == 2'b01)) begin
-      trap_target_pc_o = {tvec[31:2], 2'b00} + {26'd0, trap_cause_i, 2'b00};
+    exc_to_s   = (priv_q <= PRIV_S) && medeleg_q[{1'b0, trap_cause_i}];
+    trap_to_s  = trap_is_irq_i ? irq_to_s_q : exc_to_s;
+    irq_tvec   = irq_to_s_q ? stvec_q : mtvec_q;
+    if (irq_tvec[1:0] == 2'b01) begin
+      irq_vec_pc = {irq_tvec[31:2], 2'b00} + {26'd0, irq_cause_q, 2'b00};
     end else begin
-      trap_target_pc_o = {tvec[31:2], 2'b00};
+      irq_vec_pc = {irq_tvec[31:2], 2'b00};
+    end
+    exc_pc           = exc_to_s ? {stvec_q[31:2], 2'b00} : {mtvec_q[31:2], 2'b00};
+    trap_target_pc_o = trap_is_irq_i ? irq_vec_pc : exc_pc;
+  end
+
+`ifndef SYNTHESIS
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      // No-op during reset
+    end else if (trap_valid_i && trap_is_irq_i) begin
+      if (trap_cause_i !== irq_cause_q) begin
+        $fatal(1, "core_csr: IRQ trap_cause_i=%0d != irq_cause_q=%0d", trap_cause_i, irq_cause_q);
+      end
+      if (irq_to_s_q !== ((priv_q <= PRIV_S) && mideleg_q[{1'b0, trap_cause_i}])) begin
+        $fatal(1, "core_csr: IRQ irq_to_s_q=%0b != delegated check", irq_to_s_q);
+      end
     end
   end
+`endif
 
   assign mret_pc_o        = mepc_q;
   assign sret_pc_o        = sepc_q;
@@ -153,13 +182,6 @@ module core_csr #(
   assign sret_illegal_o   = (priv_q < PRIV_S) || ((priv_q == PRIV_S) && mstatus_q[MSTATUS_TSR_BIT]);
   assign sfence_illegal_o = (priv_q < PRIV_S) || ((priv_q == PRIV_S) && mstatus_q[MSTATUS_TVM_BIT]);
   assign wfi_illegal_o    = (priv_q < PRIV_M) && mstatus_q[MSTATUS_TW_BIT];
-
-  // Registered interrupt pending export (1-cycle pipeline cuts external irq_*_i and
-  // mstatus/mie/mideleg/priv combinational fanout out of u_rob -> trap_flush -> whole chip;
-  // cleared on any trap/MRET/SRET/CSR-write so stale IRQ can never double-fire!)
-  logic       irq_pending_q;
-  logic [3:0] irq_cause_q;
-  logic       irq_to_s_q;
 
   // Live CSR export
   always_comb begin

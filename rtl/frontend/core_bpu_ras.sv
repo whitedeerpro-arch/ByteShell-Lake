@@ -101,7 +101,6 @@ module core_bpu_ras (
   // Unified speculative write port arbitration (at most 2 writes: repair top + push top+1)
   logic [CORE_RAS_W-1:0] br_tos_p1;
   logic [CORE_RAS_W-1:0] s3_tos_p1;
-  logic [CORE_RAS_W-1:0] s2_tos_p1;
   logic [CORE_RAS_W-1:0] spec_tos_p1;
 
   logic                  wr0_en;
@@ -114,7 +113,6 @@ module core_bpu_ras (
 
   assign br_tos_p1   = br_recover_tos_i + 3'd1;
   assign s3_tos_p1   = s3_pre_tos_i + 3'd1;
-  assign s2_tos_p1   = s2_pre_tos_i + 3'd1;
   assign spec_tos_p1 = spec_tos_q + 3'd1;
 
   always_comb begin
@@ -158,20 +156,6 @@ module core_bpu_ras (
         spec_tos_next = s3_pre_tos_i - 3'd1;
       end else begin
         spec_tos_next = s3_pre_tos_i;
-      end
-    end else if (s2_ovr_i) begin
-      wr0_en  = 1'b1;
-      wr0_idx = s2_pre_tos_i;
-      wr0_val = s2_pre_top_i;
-      if (s2_push_i) begin
-        spec_tos_next = s2_tos_p1;
-        wr1_en        = 1'b1;
-        wr1_idx       = s2_tos_p1;
-        wr1_val       = s2_push_pc_i;
-      end else if (s2_pop_i) begin
-        spec_tos_next = s2_pre_tos_i - 3'd1;
-      end else begin
-        spec_tos_next = s2_pre_tos_i;
       end
     end else if (s1_push_i) begin
       spec_tos_next = spec_tos_p1;
@@ -224,6 +208,7 @@ module core_bpu_ras (
   assign ras_top_val_o = spec_valid_q[spec_tos_q] ? spec_stack_q[spec_tos_q] : 31'd0;
 
   logic unused_ok;
-  assign unused_ok = &{1'b0, train_i.mispredicted, train_i.actual_target, train_i.meta};
+  assign unused_ok = &{1'b0, s2_ovr_i, s2_pre_tos_i, s2_pre_top_i, s2_push_i, s2_push_pc_i, s2_pop_i,
+                       train_i.mispredicted, train_i.actual_target, train_i.meta};
 
 endmodule

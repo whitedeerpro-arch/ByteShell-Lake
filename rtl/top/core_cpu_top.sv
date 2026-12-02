@@ -78,7 +78,7 @@ module core_cpu_top #(
   logic                           ifu_req_valid;
   logic                           ifu_req_ready;
   logic [CORE_FTQ_W-1:0]          ifu_req_ftq_idx;
-  bpu_pred_t                      ifu_req_pred;
+  ftq_ifu_req_t                   ifu_req_pred;
 
   logic                           ifu_redir_valid;
   logic [31:0]                    ifu_redir_pc;
