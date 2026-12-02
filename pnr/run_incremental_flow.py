@@ -2,22 +2,29 @@
 """CoreKernel-O2 SKY130A Incremental Bottom-Up Synthesis & 5-Stage Checkpointed P&R Flow.
 
 Features:
-  1. SHA-256 Cached Parallel Bottom-Up Incremental Synthesis (--mode synth / --mode bench):
+  1. First-class `--sc-lib {hd,hs}` standard-cell library selection:
+     - `hd`: 9-track compact `sky130_fd_sc_hd` (`unithd` 0.46 x 2.72 um)
+     - `hs`: 12-track high-speed `sky130_fd_sc_hs` (`unit` 0.48 x 3.33 um, resolved from
+       `.tools/sky130_fd_sc_hs/` first with fallback to `PDK/libs.ref/sky130_fd_sc_hs`)
+  2. SHA-256 Cached Parallel Bottom-Up Incremental Synthesis (--mode synth / --mode bench):
      - sv2v -> fast Yosys hierarchy elaboration -> clean $paramod renaming ->
-       hierarchical dead-output pruning (strips unconnected RVFI/perf logic without flattening) ->
+       provably sound bit-level dead-output pruning (port-preserving zero-tie of unread bits
+       across the full hierarchy, stripping dead muxes & FFs without breaking port widths) ->
        canonicalized SHA-256 content-addressed module cache (pnr/cache/<mod>_<sha12>.v) ->
-       parallel per-module Yosys + ABC synthesis (with balanced `buffer,-c` tree buffering and
-       `buf_1`/`inv_1` excluded from ABC to eliminate linear daisy-chains) ->
+       parallel per-module Yosys + ABC synthesis (with `opt_clean -purge` post-dfflibmap,
+       `buffer,-N,12,-S,450`, 30 fF hierarchical load, and `buf_1`/`inv_1` excluded) ->
        hierarchical gate-level assembly -> DRC-excluded cell audit -> 3-corner OpenSTA.
      - Clean plugin hooks for custom standard cells:
        --extra-lib-tt / --extra-lib-ss / --extra-lib-ff / --extra-lef / --extra-spice / --extra-map.
-  2. 5-Stage .odb Checkpointed Incremental P&R + Hardened Macro Export (--mode pnr):
-     - 01_fp_pdn.odb (fp) -> 02_placed.odb (place, with --incremental-place) ->
-       03_cts.odb (cts) -> 04_grt.odb (grt) -> 05_drt.odb (drt).
-     - Instant resume via --from-stage / --to-stage {fp,place,cts,grt,drt}.
-     - Hardened Macro Export: write_abstract_lef (<target>.lef) + Liberty timing model
-       (<target>_ss.lib via native write_timing_model when available or OpenSTA-extracted
-       pin-to-pin NLDM Liberty fallback, validated by OpenROAD read_lef + read_liberty).
+  3. 5-Stage .odb Checkpointed Incremental P&R + Hardened Macro Export (--mode pnr):
+     - Signal-Flow Plan C 8-macro floorplan (`--floorplan {plan_c,auto}`, default `plan_c`):
+       Face-to-Face vertical I$/D$ pairs + 2x2 NW TAGE + PDN-phase-safe snapping (0 PDN-0042) +
+       domain-aware IO pin placement (imem on West near I$/FTQ, dmem SE bottom, mmio SE right,
+       irq/mtime NE right, clk/rst top center) + dynamic default die sizing.
+     - OpenRAM `max_transition` (0.04 -> 0.50 ns) work-copy patching & complete `dont_use`
+       (including `*__dly*`, `*__buf_1`, `*__inv_1`, `*__einv*`, `*__clkinvlp*`, `drc_exclude.cells`).
+     - Timing-driven placement (`global_placement -timing_driven` by default) + 3-corner logging.
+     - 01_fp_pdn.odb (fp) -> 02_placed.odb (place) -> 03_cts.odb (cts) -> 04_grt.odb (grt) -> 05_drt.odb (drt).
      - Optional --signoff: Magic drc(full) + GDSII + Netgen LVS.
 
 Zero hardcoded user paths: resolves repo via Path(__file__), PDK via PDK_ROOT / ~/.volare/sky130A.
@@ -26,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+from dataclasses import dataclass
 import hashlib
 import json
 import math
@@ -44,7 +52,7 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Patch, Rectangle
 
 REPO = Path(__file__).resolve().parent.parent
-FLOW_SCHEMA_VERSION = "inc_flow_v2_bal_hier_budget"
+FLOW_SCHEMA_VERSION = "inc_flow_v3_clean_hs_planc"
 
 STAGES = ("fp", "place", "cts", "grt", "drt")
 STAGE_ODB = {
@@ -54,6 +62,41 @@ STAGE_ODB = {
     "grt": "04_grt.odb",
     "drt": "05_drt.odb",
 }
+
+
+@dataclass(frozen=True)
+class ScLibProfile:
+    name: str
+    lib_name: str
+    prefix: str
+    root: Path
+    tlef: Path
+    sc_lef: Path
+    sc_gds: Path
+    sc_spice: Path
+    sc_mag_dir: Path | None
+    lib_tt: Path
+    lib_ss: Path
+    lib_ff: Path
+    drc_exclude_file: Path
+    site: str
+    site_w_um: float
+    site_h_um: float
+    macro_snap_x_pitch_um: float
+    macro_snap_x_offset_um: float
+    macro_snap_y_pitch_um: float
+    macro_snap_y_offset_um: float
+    tracks: tuple[tuple[str, float, float, float, float], ...]
+    drv_cell: str
+    insbuf_cell: str
+    conb_cell: str
+    tapcell_master: str
+    endcap_master: str
+    clk_root_buf: str
+    clk_buf_list: tuple[str, ...]
+    filler_cells: tuple[str, ...]
+    pg_remove_cells: tuple[str, ...]
+    weak_bufs: frozenset[str]
 
 
 def resolve_pdk() -> Path:
@@ -84,17 +127,10 @@ def resolve_bin(name: str, extra_dirs: list[Path] | None = None) -> Path:
 
 EDA_BIN = Path(os.environ.get("EDA_PNR_BIN", "/opt/eda_pnr/envs/pnr/bin"))
 PDK = resolve_pdk()
-SC_HD = PDK / "libs.ref/sky130_fd_sc_hd"
 SRAM_REF = PDK / "libs.ref/sky130_sram_macros"
-OL_HD = PDK / "libs.tech/openlane/sky130_fd_sc_hd"
 OL_TECH = PDK / "libs.tech/openlane"
 MAGIC_RC = PDK / "libs.tech/magic/sky130A.magicrc"
 NETGEN_SETUP = PDK / "libs.tech/netgen/sky130A_setup.tcl"
-
-TLEF_NOM = SC_HD / "techlef/sky130_fd_sc_hd__nom.tlef"
-SC_LEF = SC_HD / "lef/sky130_fd_sc_hd.lef"
-SC_GDS = SC_HD / "gds/sky130_fd_sc_hd.gds"
-SC_SPICE = SC_HD / "spice/sky130_fd_sc_hd.spice"
 
 SRAM2K_LEF = SRAM_REF / "lef/sky130_sram_2kbyte_1rw1r_32x512_8.lef"
 SRAM1K_LEF = SRAM_REF / "lef/sky130_sram_1kbyte_1rw1r_32x256_8.lef"
@@ -103,13 +139,157 @@ SRAM1K_LIB = SRAM_REF / "lib/sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib"
 SRAM2K_SPICE = SRAM_REF / "spice/sky130_sram_2kbyte_1rw1r_32x512_8.spice"
 SRAM1K_SPICE = SRAM_REF / "spice/sky130_sram_1kbyte_1rw1r_32x256_8.spice"
 
-LIB_TT = SC_HD / "lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
-LIB_SS = SC_HD / "lib/sky130_fd_sc_hd__ss_100C_1v60.lib"
-LIB_FF = SC_HD / "lib/sky130_fd_sc_hd__ff_n40C_1v95.lib"
 RCX_NOM = OL_TECH / "rules.openrcx.sky130A.nom.magic"
 RCX_MAX = OL_TECH / "rules.openrcx.sky130A.max.magic"
 RCX_MIN = OL_TECH / "rules.openrcx.sky130A.min.magic"
-DRC_EXCLUDE_FILE = OL_HD / "drc_exclude.cells"
+
+
+def _build_sc_lib_profiles() -> dict[str, ScLibProfile]:
+    # 1. sky130_fd_sc_hd (9-track, 0.46 x 2.72 um, site unithd)
+    hd_root = PDK / "libs.ref/sky130_fd_sc_hd"
+    hd_pfx = "sky130_fd_sc_hd__"
+    hd_profile = ScLibProfile(
+        name="hd",
+        lib_name="sky130_fd_sc_hd",
+        prefix=hd_pfx,
+        root=hd_root,
+        tlef=hd_root / "techlef/sky130_fd_sc_hd__nom.tlef",
+        sc_lef=hd_root / "lef/sky130_fd_sc_hd.lef",
+        sc_gds=hd_root / "gds/sky130_fd_sc_hd.gds",
+        sc_spice=hd_root / "spice/sky130_fd_sc_hd.spice",
+        sc_mag_dir=(hd_root / "mag") if (hd_root / "mag").is_dir() else None,
+        lib_tt=hd_root / "lib/sky130_fd_sc_hd__tt_025C_1v80.lib",
+        lib_ss=hd_root / "lib/sky130_fd_sc_hd__ss_100C_1v60.lib",
+        lib_ff=hd_root / "lib/sky130_fd_sc_hd__ff_n40C_1v95.lib",
+        drc_exclude_file=OL_TECH / "sky130_fd_sc_hd/drc_exclude.cells",
+        site="unithd",
+        site_w_um=0.46,
+        site_h_um=2.72,
+        macro_snap_x_pitch_um=0.46,
+        macro_snap_x_offset_um=0.23,
+        macro_snap_y_pitch_um=0.68,
+        macro_snap_y_offset_um=0.15,
+        tracks=(
+            ("li1",  0.23, 0.46, 0.17, 0.34),
+            ("met1", 0.17, 0.34, 0.17, 0.34),
+            ("met2", 0.23, 0.46, 0.23, 0.46),
+            ("met3", 0.34, 0.68, 0.34, 0.68),
+            ("met4", 0.46, 0.92, 0.46, 0.92),
+            ("met5", 1.70, 3.40, 1.70, 3.40),
+        ),
+        drv_cell=f"{hd_pfx}buf_4",
+        insbuf_cell=f"{hd_pfx}buf_2",
+        conb_cell=f"{hd_pfx}conb_1",
+        tapcell_master=f"{hd_pfx}tapvpwrvgnd_1",
+        endcap_master=f"{hd_pfx}decap_3",
+        clk_root_buf=f"{hd_pfx}clkbuf_16",
+        clk_buf_list=(f"{hd_pfx}clkbuf_4", f"{hd_pfx}clkbuf_8", f"{hd_pfx}clkbuf_16"),
+        filler_cells=(
+            f"{hd_pfx}decap_12", f"{hd_pfx}decap_8", f"{hd_pfx}decap_6",
+            f"{hd_pfx}decap_4", f"{hd_pfx}decap_3",
+            f"{hd_pfx}fill_8", f"{hd_pfx}fill_4", f"{hd_pfx}fill_2", f"{hd_pfx}fill_1",
+        ),
+        pg_remove_cells=(
+            f"{hd_pfx}fill_1", f"{hd_pfx}fill_2", f"{hd_pfx}fill_4",
+            f"{hd_pfx}fill_8", f"{hd_pfx}tapvpwrvgnd_1",
+        ),
+        weak_bufs=frozenset({f"{hd_pfx}buf_1", f"{hd_pfx}inv_1"}),
+    )
+
+    # 2. sky130_fd_sc_hs (12-track high-speed, 0.48 x 3.33 um, site unit)
+    # Search REPO/.tools/sky130_fd_sc_hs FIRST, fallback to PDK/libs.ref/sky130_fd_sc_hs
+    hs_tools = REPO / ".tools/sky130_fd_sc_hs"
+    hs_pdk = PDK / "libs.ref/sky130_fd_sc_hs"
+    hs_root = hs_tools if (hs_tools / "lib/sky130_fd_sc_hs__ss_100C_1v60.lib").is_file() else hs_pdk
+    hs_drc_tools = hs_tools / "drc_exclude.cells"
+    hs_drc_ol = OL_TECH / "sky130_fd_sc_hs/drc_exclude.cells"
+    hs_drc_file = hs_drc_tools if hs_drc_tools.is_file() else hs_drc_ol
+    hs_pfx = "sky130_fd_sc_hs__"
+    hs_profile = ScLibProfile(
+        name="hs",
+        lib_name="sky130_fd_sc_hs",
+        prefix=hs_pfx,
+        root=hs_root,
+        tlef=hs_root / "techlef/sky130_fd_sc_hs__nom.tlef",
+        sc_lef=hs_root / "lef/sky130_fd_sc_hs.lef",
+        sc_gds=hs_root / "gds/sky130_fd_sc_hs.gds",
+        sc_spice=hs_root / "spice/sky130_fd_sc_hs.spice",
+        sc_mag_dir=(hs_root / "mag") if (hs_root / "mag").is_dir() else None,
+        lib_tt=hs_root / "lib/sky130_fd_sc_hs__tt_025C_1v80.lib",
+        lib_ss=hs_root / "lib/sky130_fd_sc_hs__ss_100C_1v60.lib",
+        lib_ff=hs_root / "lib/sky130_fd_sc_hs__ff_n40C_1v95.lib",
+        drc_exclude_file=hs_drc_file,
+        site="unit",
+        site_w_um=0.48,
+        site_h_um=3.33,
+        macro_snap_x_pitch_um=0.48,
+        macro_snap_x_offset_um=0.24,
+        macro_snap_y_pitch_um=3.33,
+        macro_snap_y_offset_um=0.0,
+        tracks=(
+            ("li1",  0.24, 0.48, 0.185, 0.37),
+            ("met1", 0.185, 0.37, 0.185, 0.37),
+            ("met2", 0.24, 0.48, 0.24, 0.48),
+            ("met3", 0.37, 0.74, 0.37, 0.74),
+            ("met4", 0.48, 0.96, 0.48, 0.96),
+            ("met5", 1.85, 3.33, 1.85, 3.33),
+        ),
+        drv_cell=f"{hs_pfx}buf_4",
+        insbuf_cell=f"{hs_pfx}buf_2",
+        conb_cell=f"{hs_pfx}conb_1",
+        tapcell_master=f"{hs_pfx}tapvpwrvgnd_1",
+        endcap_master=f"{hs_pfx}decap_4",
+        clk_root_buf=f"{hs_pfx}clkbuf_16",
+        clk_buf_list=(f"{hs_pfx}clkbuf_4", f"{hs_pfx}clkbuf_8", f"{hs_pfx}clkbuf_16"),
+        filler_cells=(
+            f"{hs_pfx}decap_8", f"{hs_pfx}decap_4",
+            f"{hs_pfx}fill_8", f"{hs_pfx}fill_4", f"{hs_pfx}fill_2", f"{hs_pfx}fill_1",
+        ),
+        pg_remove_cells=(
+            f"{hs_pfx}fill_1", f"{hs_pfx}fill_2", f"{hs_pfx}fill_4",
+            f"{hs_pfx}fill_8", f"{hs_pfx}tapvpwrvgnd_1",
+        ),
+        weak_bufs=frozenset({f"{hs_pfx}buf_1", f"{hs_pfx}inv_1"}),
+    )
+    return {"hd": hd_profile, "hs": hs_profile}
+
+
+SC_LIB_PROFILES: dict[str, ScLibProfile] = _build_sc_lib_profiles()
+
+
+def get_sc_profile(sc_lib: str | ScLibProfile | None = None) -> ScLibProfile:
+    if isinstance(sc_lib, ScLibProfile):
+        return sc_lib
+    key = sc_lib or "hd"
+    if key not in SC_LIB_PROFILES:
+        raise ValueError(f"Unknown --sc-lib '{key}'. Choices: {', '.join(sorted(SC_LIB_PROFILES))}")
+    prof = SC_LIB_PROFILES[key]
+    for label, p in [
+        ("tlef", prof.tlef),
+        ("sc_lef", prof.sc_lef),
+        ("lib_tt", prof.lib_tt),
+        ("lib_ss", prof.lib_ss),
+        ("lib_ff", prof.lib_ff),
+    ]:
+        if not p.is_file():
+            raise FileNotFoundError(
+                f"Standard-cell library '{key}' ({prof.lib_name}) missing {label}: {p}"
+            )
+    return prof
+
+
+# Backward-compatible module-level aliases (defaulting to sky130_fd_sc_hd)
+_HD_DEF = SC_LIB_PROFILES["hd"]
+SC_HD = _HD_DEF.root
+OL_HD = OL_TECH / "sky130_fd_sc_hd"
+TLEF_NOM = _HD_DEF.tlef
+SC_LEF = _HD_DEF.sc_lef
+SC_GDS = _HD_DEF.sc_gds
+SC_SPICE = _HD_DEF.sc_spice
+LIB_TT = _HD_DEF.lib_tt
+LIB_SS = _HD_DEF.lib_ss
+LIB_FF = _HD_DEF.lib_ff
+DRC_EXCLUDE_FILE = _HD_DEF.drc_exclude_file
 
 YOSYS = resolve_bin("yosys", [EDA_BIN])
 OPENROAD = resolve_bin("openroad", [EDA_BIN])
@@ -189,17 +369,15 @@ RTL_MEMBLOCK = [
 BAD_CELL_TOKENS = (
     "__lpflow_", "__sdf", "__sedf", "__sdlclkp", "__dly", "__clkdly",
     "__clkbuf_", "__clkinv", "__decap_", "__fill_", "__tap", "__diode_",
-    "__probe", "__ebuf", "__macro_sparecell", "__dlx", "__dlr", "__dls", "__dlb", "__edf",
+    "__probe", "__ebuf", "__einv", "__macro_sparecell",
+    "__dlx", "__dlr", "__dls", "__dlb", "__edf",
 )
 
-# Ban weak *_1 buffers/inverters from ABC so balanced tree buffering (`buffer,-c`) uses buf_2/4/6/8/12/16
-ABC_BAN_WEAK_BUFS = {
-    "sky130_fd_sc_hd__buf_1",
-    "sky130_fd_sc_hd__inv_1",
-}
+# Backward-compatible default weak buffer ban set (per-library sets live on ScLibProfile.weak_bufs)
+ABC_BAN_WEAK_BUFS = set(_HD_DEF.weak_bufs)
 
-# Balanced AIG depth (`&b`) + capacitance-tree buffering (`buffer,-c`) without linear `-N,16,-S,750` chaining
-ABC_SCRIPT_DEFAULT = "+strash;&get,-n;&b;&dch,-f;&nf,{D};&put;buffer,-c;upsize,{D};dnsize,{D};stime,-p"
+# Balanced AIG depth (`&b`) + realistic 130 nm buffering (`buffer,-N,12,-S,450`) replacing broken `buffer,-c`
+ABC_SCRIPT_DEFAULT = "+strash;&get,-n;&b;&dch,-f;&nf,{D};&put;buffer,-N,12,-S,450;upsize,{D};dnsize,{D};stime,-p"
 
 
 def resolve_target(target: str, bpu_profile: int) -> tuple[str, list[str], dict[str, int]]:
@@ -277,14 +455,25 @@ def run_cmd(
     return proc, dt
 
 
-def load_drc_exclude() -> set[str]:
+def load_drc_exclude(sc_lib: str | ScLibProfile | None = None) -> set[str]:
+    prof = get_sc_profile(sc_lib)
     out: set[str] = set()
-    if DRC_EXCLUDE_FILE.exists():
-        for line in DRC_EXCLUDE_FILE.read_text().splitlines():
+    if prof.drc_exclude_file.is_file():
+        for line in prof.drc_exclude_file.read_text().splitlines():
             s = line.strip()
             if s and not s.startswith("#"):
                 out.add(s)
     return out
+
+
+def build_patched_sram_lib(src_lib: Path, dst_lib: Path) -> Path:
+    """Copy an OpenRAM Liberty file into work/ and patch bogus `max_transition : 0.04;` -> `0.50;`
+    (matching `default_max_transition : 0.5;`) so OpenROAD repair_design/STA never thrashes on SRAM pins."""
+    dst_lib.parent.mkdir(parents=True, exist_ok=True)
+    raw = src_lib.read_text()
+    patched = re.sub(r"(max_transition\s*:\s*)0\.04(\s*;)", r"\g<1>0.50\g<2>", raw)
+    dst_lib.write_text(patched)
+    return dst_lib
 
 
 def extract_liberty_blocks(lib_text: str, block_kind: str) -> list[tuple[str, str]]:
@@ -321,12 +510,14 @@ def build_filtered_lib(
     dst_lib: Path,
     extra_libs: list[Path] | None = None,
     ban_weak_bufs: bool = True,
+    sc_lib: str | ScLibProfile | None = None,
 ) -> Path:
-    """Filter DRC-excluded, *_0, scan/latch/delay/fill cells (and optionally buf_1/inv_1),
+    """Filter DRC-excluded, *_0, scan/latch/delay/fill/tristate cells (and optionally buf_1/inv_1),
     and merge custom cell blocks from --extra-lib-ss so Yosys dfflibmap & abc see them."""
+    prof = get_sc_profile(sc_lib)
     dst_lib.parent.mkdir(parents=True, exist_ok=True)
-    drc_excl = load_drc_exclude()
-    extra_ban = ABC_BAN_WEAK_BUFS if ban_weak_bufs else set()
+    drc_excl = load_drc_exclude(prof)
+    extra_ban = set(prof.weak_bufs) if ban_weak_bufs else set()
     lines = src_lib.read_text().splitlines(keepends=True)
     cell_re = re.compile(r'^\s*cell\s*\(\s*"([^"]+)"\s*\)\s*\{')
 
@@ -382,7 +573,6 @@ def build_filtered_lib(
                     inject_cells.append(cblk)
 
         if inject_templates:
-            # Insert extra templates right before the first `cell (` block
             m_first_cell = re.search(r'^\s*cell\s*\(', merged_text, re.M)
             if m_first_cell:
                 pos = m_first_cell.start()
@@ -408,22 +598,30 @@ def build_filtered_lib(
     return dst_lib
 
 
-def openroad_dont_use_tcl() -> str:
-    drc_excl = sorted(load_drc_exclude())
-    patterns = [
+def openroad_dont_use_tcl(sc_lib: str | ScLibProfile | None = None) -> str:
+    prof = get_sc_profile(sc_lib)
+    pfx = prof.prefix
+    drc_excl = sorted(load_drc_exclude(prof))
+    raw_patterns = [
         "*_0",
-        "sky130_fd_sc_hd__lpflow_*",
-        "sky130_fd_sc_hd__sdf*",
-        "sky130_fd_sc_hd__sedf*",
-        "sky130_fd_sc_hd__sdlclkp*",
-        "sky130_fd_sc_hd__probe*",
-        "sky130_fd_sc_hd__ebuf*",
-        "sky130_fd_sc_hd__clkdlybuf*",
-        "sky130_fd_sc_hd__clkbuf_1",
-        "sky130_fd_sc_hd__clkbuf_2",
-        "sky130_fd_sc_hd__clkinv_1",
-        "sky130_fd_sc_hd__clkinv_2",
+        f"{pfx}dly*",
+        f"{pfx}clkdlybuf*",
+        f"{pfx}buf_1",
+        f"{pfx}inv_1",
+        f"{pfx}einv*",
+        f"{pfx}clkinvlp*",
+        f"{pfx}lpflow_*",
+        f"{pfx}sdf*",
+        f"{pfx}sedf*",
+        f"{pfx}sdlclkp*",
+        f"{pfx}probe*",
+        f"{pfx}ebuf*",
+        f"{pfx}clkbuf_1",
+        f"{pfx}clkbuf_2",
+        f"{pfx}clkinv_1",
+        f"{pfx}clkinv_2",
     ] + drc_excl
+    patterns = list(dict.fromkeys(raw_patterns))
     lines = ["set dont_use_list {"] + [f"  {p}" for p in patterns] + [
         "}",
         "foreach pat $dont_use_list {",
@@ -564,125 +762,646 @@ def parse_child_insts(body: str, known_mods: set[str]) -> list[tuple[str, dict[s
     return insts
 
 
-def find_unused_wires_in_mod(
+_RTLIL_CONST_RE = re.compile(r"^(\d+)'([01xzXZ-]+)$")
+_RTLIL_SLICE_RE = re.compile(r"^\[(\d+)(?::(\d+))?\]$")
+_RTLIL_BITWISE_1IN = {"$not", "$pos"}
+_RTLIL_BITWISE_2IN = {"$and", "$or", "$xor", "$xnor"}
+_RTLIL_DFF_CELLS = {
+    "$dff", "$adff", "$sdff", "$dffe", "$adffe", "$sdffe", "$sdffce", "$dffsr", "$aldff", "$aldffe",
+}
+_RTLIL_PRIM_OUT_PORTS = {"\\Y", "\\Q", "\\DATA", "\\RD_DATA"}
+
+
+def _tokenize_rtlil_sigspecs(s: str) -> list[str]:
+    """Split an RTLIL statement argument string into top-level sigspec strings."""
+    toks = s.split()
+    out: list[str] = []
+    i = 0
+    n = len(toks)
+    while i < n:
+        t = toks[i]
+        if t == "{":
+            depth = 1
+            j = i + 1
+            while j < n and depth > 0:
+                if toks[j] == "{":
+                    depth += 1
+                elif toks[j] == "}":
+                    depth -= 1
+                j += 1
+            out.append(" ".join(toks[i:j]))
+            i = j
+        else:
+            if i + 1 < n and _RTLIL_SLICE_RE.match(toks[i + 1]):
+                out.append(f"{t} {toks[i + 1]}")
+                i += 2
+            else:
+                out.append(t)
+                i += 1
+    return out
+
+
+def _parse_rtlil_sigspec(
+    sig: str,
+    wire_info: dict[str, tuple[int, int, bool]],
+) -> list[tuple[str | None, int, int, bool]]:
+    """Parse RTLIL sigspec into LSB-first chunks (wire_or_None, canon_lo, width, force_all)."""
+    sig = sig.strip()
+    if not sig:
+        return []
+    if sig.startswith("{") and sig.endswith("}"):
+        parts = _tokenize_rtlil_sigspecs(sig[1:-1].strip())
+        chunks_lsb: list[tuple[str | None, int, int, bool]] = []
+        for p in reversed(parts):
+            chunks_lsb.extend(_parse_rtlil_sigspec(p, wire_info))
+        return chunks_lsb
+
+    toks = sig.split()
+    head = toks[0]
+    mc = _RTLIL_CONST_RE.match(head)
+    if mc:
+        return [(None, 0, int(mc.group(1)), False)]
+
+    w, off, upto = wire_info.get(head, (1, 0, False))
+    if len(toks) == 2:
+        ms = _RTLIL_SLICE_RE.match(toks[1])
+        if ms:
+            hi = int(ms.group(1))
+            lo = int(ms.group(2)) if ms.group(2) is not None else hi
+            if upto or lo > hi:
+                return [(head, 0, abs(hi - lo) + 1, True)]
+            clo = lo - off
+            cw = hi - lo + 1
+            if clo < 0 or clo + cw > w:
+                return [(head, 0, cw, True)]
+            return [(head, clo, cw, False)]
+    return [(head, 0, w, upto)]
+
+
+def _sig_width(chunks: list[tuple[str | None, int, int, bool]]) -> int:
+    return sum(c[2] for c in chunks)
+
+
+def _sig_get_mask(chunks: list[tuple[str | None, int, int, bool]], live_w: dict[str, int]) -> int:
+    mask = 0
+    pos = 0
+    for wn, clo, cw, force_all in chunks:
+        if wn is not None:
+            lm = live_w.get(wn, 0)
+            if lm:
+                if force_all:
+                    mask |= ((1 << cw) - 1) << pos
+                else:
+                    sub = (lm >> clo) & ((1 << cw) - 1)
+                    if sub:
+                        mask |= sub << pos
+        pos += cw
+    return mask
+
+
+def _sig_mark_masked(
+    chunks: list[tuple[str | None, int, int, bool]],
+    mask: int,
+    live_w: dict[str, int],
+    wire_info: dict[str, tuple[int, int, bool]],
+) -> bool:
+    if mask == 0:
+        return False
+    changed = False
+    pos = 0
+    for wn, clo, cw, force_all in chunks:
+        sub = (mask >> pos) & ((1 << cw) - 1)
+        if sub and wn is not None:
+            old = live_w.get(wn, 0)
+            if force_all:
+                w = wire_info.get(wn, (1, 0, False))[0]
+                add = (1 << w) - 1
+            else:
+                add = sub << clo
+            new = old | add
+            if new != old:
+                live_w[wn] = new
+                changed = True
+        pos += cw
+    return changed
+
+
+def _sig_mark_all(
+    chunks: list[tuple[str | None, int, int, bool]],
+    live_w: dict[str, int],
+    wire_info: dict[str, tuple[int, int, bool]],
+) -> bool:
+    w = _sig_width(chunks)
+    return _sig_mark_masked(chunks, (1 << w) - 1, live_w, wire_info) if w > 0 else False
+
+
+def _parse_module_liveness_ir(
     body: str,
-    live_ports: set[str],
-    pruned: dict[str, set[str]],
-) -> set[str]:
-    """Identify internal non-port wires referenced exactly once (only by a single child output)."""
-    decl_wires: set[str] = set()
-    ref_counts: dict[str, int] = {}
-    in_cell_type: str | None = None
+    known_mods: set[str],
+    blackboxes: set[str],
+) -> dict[str, Any]:
+    """Parse one RTLIL module into compact IR for exact conservative backward bit-liveness."""
+    wire_info: dict[str, tuple[int, int, bool]] = {}
+    ports: dict[str, tuple[str, int, int, bool]] = {}
+    mems: dict[str, int] = {}
+
+    connects: list[tuple[list, list]] = []
+    assigns: list[tuple[list, list, list[list]]] = []
+    memwrs: list[tuple[str, list, list, list, list[list]]] = []
+    prim_cells: list[tuple[str, dict[str, str], dict[str, list]]] = []
+    child_cells: list[tuple[str, dict[str, list]]] = []
+    bb_cells: list[tuple[str, dict[str, list]]] = []
+
     for line in body.splitlines():
         s = line.strip()
         if s.startswith("wire "):
-            decl_wires.add(s.split()[-1])
-            continue
-        if s.startswith(("attribute ", "parameter ", "module ")):
-            continue
-        mc = re.match(r"^cell\s+(\S+)\s+(\S+)", s)
-        if mc:
-            in_cell_type = mc.group(1)
-            continue
-        if s == "end":
-            in_cell_type = None
-            continue
-        if in_cell_type is not None and s.startswith("connect "):
-            parts = s.split(None, 2)
-            if len(parts) == 3:
-                pname, rhs = parts[1], parts[2]
-                if in_cell_type in pruned and pname in pruned[in_cell_type]:
-                    continue
-                for tok in re.findall(r"\\[A-Za-z0-9_$]+|\$[A-Za-z0-9_$\\]+", rhs):
-                    ref_counts[tok] = ref_counts.get(tok, 0) + 1
-            continue
-        for tok in re.findall(r"\\[A-Za-z0-9_$]+|\$[A-Za-z0-9_$\\]+", s):
-            ref_counts[tok] = ref_counts.get(tok, 0) + 1
-    return {w for w in decl_wires if w not in live_ports and ref_counts.get(w, 0) == 1}
+            m = re.match(
+                r"^wire\s+(?:width\s+(\d+)\s+)?(upto\s+)?(?:signed\s+)?(?:offset\s+(\d+)\s+)?"
+                r"(?:(input|output|inout)\s+\d+\s+)?(\S+)$",
+                s,
+            )
+            if m:
+                w = int(m.group(1)) if m.group(1) else 1
+                upto = bool(m.group(2))
+                off = int(m.group(3)) if m.group(3) else 0
+                pdir = m.group(4)
+                wn = m.group(5)
+                wire_info[wn] = (w, off, upto)
+                if pdir:
+                    ports[wn] = (pdir, w, off, upto)
+        elif s.startswith("memory "):
+            mm = re.match(r"^memory\s+(?:width\s+(\d+)\s+)?(?:size\s+\d+\s+)?(?:offset\s+\d+\s+)?(\S+)$", s)
+            if mm:
+                mems[mm.group(2)] = int(mm.group(1)) if mm.group(1) else 1
 
+    in_cell: tuple[str, dict[str, str], dict[str, list]] | None = None
+    in_proc = False
+    switch_stack: list[list] = []
+    case_conds: list[list] = []
+    sync_conds: list[list] = []
 
-def prune_dead_outputs(mods: dict[str, str], top_key: str) -> tuple[dict[str, str], dict[str, list[str]]]:
-    """Iteratively detect and demote child output ports that are provably unread by all parents."""
-    known = set(mods.keys())
-    mod_ports = {m: {p: d for p, d, _, _ in parse_rtlil_ports(b)} for m, b in mods.items()}
-    blackboxes = {m for m, b in mods.items() if is_blackbox_module(m, b)}
-    pruned: dict[str, set[str]] = {m: set() for m in known}
+    for line in body.splitlines():
+        s = line.strip()
+        if not s or s.startswith(("attribute ", "wire ", "memory ", "module ")):
+            continue
+        if in_cell is not None:
+            ctype, cparams, cconns = in_cell
+            if s == "end":
+                if ctype in blackboxes:
+                    bb_cells.append((ctype, cconns))
+                elif ctype in known_mods:
+                    child_cells.append((ctype, cconns))
+                else:
+                    prim_cells.append((ctype, cparams, cconns))
+                in_cell = None
+            elif s.startswith("parameter "):
+                ps = s.split(None, 2)
+                if len(ps) == 3:
+                    cparams[ps[1]] = ps[2].strip()
+            elif s.startswith("connect "):
+                ps = s.split(None, 2)
+                if len(ps) == 3:
+                    cconns[ps[1]] = _parse_rtlil_sigspec(ps[2], wire_info)
+            continue
 
-    # Pre-parse child instantiations once so leaf modules (e.g. core_rename 9.6MB) are skipped in O(1)
-    mod_insts = {m: parse_child_insts(b, known) for m, b in mods.items() if m not in blackboxes}
-    has_non_bb_child = {
-        m: any(ct not in blackboxes for ct, _ in insts)
-        for m, insts in mod_insts.items()
+        if in_proc:
+            if s == "end":
+                if switch_stack:
+                    switch_stack.pop()
+                    if case_conds:
+                        case_conds.pop()
+                else:
+                    in_proc = False
+                    sync_conds = []
+            elif s.startswith("switch "):
+                switch_stack.append(_parse_rtlil_sigspec(s[7:].strip(), wire_info))
+                case_conds.append([])
+            elif s.startswith("case "):
+                rhs = s[5:].strip()
+                extra = []
+                if rhs:
+                    for part in rhs.split(","):
+                        p = part.strip()
+                        if p and not _RTLIL_CONST_RE.match(p):
+                            extra.append(_parse_rtlil_sigspec(p, wire_info))
+                if case_conds:
+                    case_conds[-1] = extra
+            elif s.startswith("sync "):
+                toks = s.split()
+                sync_conds = []
+                if len(toks) >= 3 and toks[1] in ("posedge", "negedge", "edge", "high", "low"):
+                    sync_conds.append(_parse_rtlil_sigspec(" ".join(toks[2:]), wire_info))
+            elif s.startswith(("assign ", "update ")):
+                args = _tokenize_rtlil_sigspecs(s.split(None, 1)[1])
+                if len(args) >= 2:
+                    lhs_c = _parse_rtlil_sigspec(args[0], wire_info)
+                    rhs_c = _parse_rtlil_sigspec(args[1], wire_info)
+                    conds = list(switch_stack) + [c for lst in case_conds for c in lst] + list(sync_conds)
+                    assigns.append((lhs_c, rhs_c, conds))
+            elif s.startswith("memwr "):
+                rest = s[6:].strip()
+                memid, rest2 = rest.split(None, 1)
+                args = _tokenize_rtlil_sigspecs(rest2)
+                if len(args) >= 3:
+                    addr_c = _parse_rtlil_sigspec(args[0], wire_info)
+                    data_c = _parse_rtlil_sigspec(args[1], wire_info)
+                    en_c = _parse_rtlil_sigspec(args[2], wire_info)
+                    conds = list(switch_stack) + [c for lst in case_conds for c in lst] + list(sync_conds)
+                    memwrs.append((memid, addr_c, data_c, en_c, conds))
+            continue
+
+        if s.startswith("cell "):
+            parts = s.split()
+            in_cell = (parts[1], {}, {})
+        elif s.startswith("process "):
+            in_proc = True
+            switch_stack = []
+            case_conds = []
+            sync_conds = []
+        elif s.startswith("connect "):
+            args = _tokenize_rtlil_sigspecs(s[8:].strip())
+            if len(args) >= 2:
+                connects.append((
+                    _parse_rtlil_sigspec(args[0], wire_info),
+                    _parse_rtlil_sigspec(args[1], wire_info),
+                ))
+
+    return {
+        "wire_info": wire_info,
+        "ports": ports,
+        "mems": mems,
+        "connects": connects,
+        "assigns": assigns,
+        "memwrs": memwrs,
+        "prim_cells": prim_cells,
+        "child_cells": child_cells,
+        "bb_cells": bb_cells,
     }
 
-    for _ in range(10):
-        inst_uses: dict[tuple[str, str], list[bool]] = {}
-        for mname, body in mods.items():
-            if mname in blackboxes or not has_non_bb_child.get(mname, False):
-                continue
-            live_ports = {p for p in mod_ports[mname] if p not in pruned[mname]}
-            u_wires = find_unused_wires_in_mod(body, live_ports, pruned)
-            for ctype, conns in mod_insts[mname]:
-                if ctype in blackboxes:
-                    continue
-                for pname, pdir in mod_ports[ctype].items():
-                    if pdir != "output" or pname in pruned[ctype]:
-                        continue
-                    rhs = conns.get(pname, "")
-                    is_dead = (rhs == "" or rhs in u_wires)
-                    inst_uses.setdefault((ctype, pname), []).append(is_dead)
-        changed = False
-        for (ctype, pname), flags in inst_uses.items():
-            if ctype == top_key or ctype in blackboxes:
-                continue
-            if flags and all(flags) and pname not in pruned[ctype]:
-                pruned[ctype].add(pname)
-                changed = True
-        if not changed:
-            break
 
-    # Apply port demotion and parent connection removal cleanly
+def prune_dead_outputs(mods: dict[str, str], top_key: str) -> tuple[dict[str, str], dict[str, Any]]:
+    """Provably sound, 100% port-preserving bit-level dead-output pruning across full hierarchy.
+
+    Computes the exact transitive union of output bits read across ALL instances of each
+    elaborated module via conservative backward fixed-point propagation (rooted at top-level
+    outputs/inouts and blackbox/SRAM inputs). Any output bit NEVER read by any parent instance
+    is cleanly disconnected from internal logic and zero-tied (`1'0`) at the child module boundary
+    while keeping all module port declarations & widths 100% intact for Verilog compatibility.
+    Yosys `opt_clean -purge` then automatically strips all dead upstream muxes and dead FFs.
+    """
+    known = set(mods.keys())
+    blackboxes = {m for m, b in mods.items() if is_blackbox_module(m, b)}
+    rtl_mods = [m for m in known if m not in blackboxes]
+
+    # Single-module target fast path: top_key outputs are all roots, nothing to prune
+    if len(rtl_mods) <= 1:
+        return dict(mods), {
+            "whole_dead_ports": 0,
+            "partial_dead_ports": 0,
+            "total_dead_bits": 0,
+            "per_module": {},
+        }
+
+    irs = {m: _parse_module_liveness_ir(mods[m], known, blackboxes) for m in rtl_mods}
+    bb_ports = {m: {p: (d, w) for p, d, w, _ in parse_rtlil_ports(mods[m])} for m in blackboxes}
+
+    live_w: dict[str, dict[str, int]] = {m: {} for m in irs}
+    live_mem: dict[str, dict[str, int]] = {m: {} for m in irs}
+    ext_live_out: dict[str, dict[str, int]] = {m: {} for m in irs}
+
+    # Seed roots: top-level output/inout ports
+    for p, (d, w, _, _) in irs[top_key]["ports"].items():
+        if d in ("output", "inout"):
+            full = (1 << w) - 1
+            ext_live_out[top_key][p] = full
+            live_w[top_key][p] = full
+
+    # Seed roots: any inout port and all blackbox/SRAM input/inout pins
+    for m, ir in irs.items():
+        wi = ir["wire_info"]
+        for p, (d, w, _, _) in ir["ports"].items():
+            if d == "inout":
+                full = (1 << w) - 1
+                ext_live_out[m][p] = full
+                live_w[m][p] = full
+        for bb_type, cconns in ir["bb_cells"]:
+            bp = bb_ports.get(bb_type, {})
+            for pname, chunks in cconns.items():
+                pdir = bp.get(pname, ("input", 1))[0]
+                if pdir in ("input", "inout"):
+                    _sig_mark_all(chunks, live_w[m], wi)
+
+    parents_of: dict[str, set[str]] = {m: set() for m in irs}
+    for m, ir in irs.items():
+        for ctype, _ in ir["child_cells"]:
+            parents_of[ctype].add(m)
+
+    # Pre-reverse lists for rapid backward convergence
+    rev_ir = {
+        m: (
+            list(reversed(ir["connects"])),
+            list(reversed(ir["assigns"])),
+            list(reversed(ir["memwrs"])),
+            list(reversed(ir["prim_cells"])),
+        )
+        for m, ir in irs.items()
+    }
+
+    dirty: set[str] = set(irs.keys())
+    outer_iters = 0
+    while dirty:
+        outer_iters += 1
+        if outer_iters > 256:
+            raise RuntimeError("Bit-level dead-output liveness pass failed to converge")
+        batch = sorted(dirty)
+        dirty = set()
+        for m in batch:
+            ir = irs[m]
+            wi = ir["wire_info"]
+            lw = live_w[m]
+            lm = live_mem[m]
+            rev_connects, rev_assigns, rev_memwrs, rev_prims = rev_ir[m]
+
+            in_ports = [p for p, (d, _, _, _) in ir["ports"].items() if d == "input"]
+            old_in = {p: lw.get(p, 0) for p in in_ports}
+
+            for p, emask in ext_live_out[m].items():
+                old = lw.get(p, 0)
+                if (old | emask) != old:
+                    lw[p] = old | emask
+
+            while True:
+                local_chg = False
+
+                for lhs_c, rhs_c in rev_connects:
+                    mk = _sig_get_mask(lhs_c, lw)
+                    if mk and _sig_mark_masked(rhs_c, mk, lw, wi):
+                        local_chg = True
+
+                for lhs_c, rhs_c, conds in rev_assigns:
+                    mk = _sig_get_mask(lhs_c, lw)
+                    if mk:
+                        if _sig_mark_masked(rhs_c, mk, lw, wi):
+                            local_chg = True
+                        for cc in conds:
+                            if _sig_mark_all(cc, lw, wi):
+                                local_chg = True
+
+                for memid, addr_c, data_c, en_c, conds in rev_memwrs:
+                    mmk = lm.get(memid, 0)
+                    if mmk:
+                        if _sig_mark_masked(data_c, mmk, lw, wi):
+                            local_chg = True
+                        if _sig_mark_masked(en_c, mmk, lw, wi):
+                            local_chg = True
+                        if _sig_mark_all(addr_c, lw, wi):
+                            local_chg = True
+                        for cc in conds:
+                            if _sig_mark_all(cc, lw, wi):
+                                local_chg = True
+
+                for ctype, cparams, cconns in rev_prims:
+                    if ctype in _RTLIL_BITWISE_1IN:
+                        mk = _sig_get_mask(cconns.get("\\Y", []), lw)
+                        if mk:
+                            a_c = cconns.get("\\A", [])
+                            if _sig_mark_masked(a_c, mk, lw, wi):
+                                local_chg = True
+                            aw = _sig_width(a_c)
+                            if aw > 0 and (mk >> aw) and _sig_mark_masked(a_c, 1 << (aw - 1), lw, wi):
+                                local_chg = True
+                    elif ctype in _RTLIL_BITWISE_2IN:
+                        mk = _sig_get_mask(cconns.get("\\Y", []), lw)
+                        if mk:
+                            for pn in ("\\A", "\\B"):
+                                xc = cconns.get(pn, [])
+                                if _sig_mark_masked(xc, mk, lw, wi):
+                                    local_chg = True
+                                xw = _sig_width(xc)
+                                if xw > 0 and (mk >> xw) and _sig_mark_masked(xc, 1 << (xw - 1), lw, wi):
+                                    local_chg = True
+                    elif ctype == "$mux":
+                        mk = _sig_get_mask(cconns.get("\\Y", []), lw)
+                        if mk:
+                            if _sig_mark_masked(cconns.get("\\A", []), mk, lw, wi):
+                                local_chg = True
+                            if _sig_mark_masked(cconns.get("\\B", []), mk, lw, wi):
+                                local_chg = True
+                            if _sig_mark_all(cconns.get("\\S", []), lw, wi):
+                                local_chg = True
+                    elif ctype == "$pmux":
+                        y_c = cconns.get("\\Y", [])
+                        mk = _sig_get_mask(y_c, lw)
+                        if mk:
+                            yw = _sig_width(y_c)
+                            if _sig_mark_masked(cconns.get("\\A", []), mk, lw, wi):
+                                local_chg = True
+                            b_c = cconns.get("\\B", [])
+                            bw = _sig_width(b_c)
+                            if yw > 0 and bw > 0:
+                                rep = 0
+                                for k in range(0, bw, yw):
+                                    rep |= mk << k
+                                if _sig_mark_masked(b_c, rep, lw, wi):
+                                    local_chg = True
+                            if _sig_mark_all(cconns.get("\\S", []), lw, wi):
+                                local_chg = True
+                    elif ctype in _RTLIL_DFF_CELLS:
+                        mk = _sig_get_mask(cconns.get("\\Q", []), lw)
+                        if mk:
+                            if _sig_mark_masked(cconns.get("\\D", []), mk, lw, wi):
+                                local_chg = True
+                            for pn, xc in cconns.items():
+                                if pn not in ("\\Q", "\\D") and _sig_mark_all(xc, lw, wi):
+                                    local_chg = True
+                    elif ctype in ("$memrd", "$memrd_v2"):
+                        mk = _sig_get_mask(cconns.get("\\DATA", []), lw)
+                        if mk:
+                            mid = cparams.get("\\MEMID", "").strip('"').replace("\\\\", "\\")
+                            if mid:
+                                old_m = lm.get(mid, 0)
+                                if (old_m | mk) != old_m:
+                                    lm[mid] = old_m | mk
+                                    local_chg = True
+                            for pn, xc in cconns.items():
+                                if pn != "\\DATA" and _sig_mark_all(xc, lw, wi):
+                                    local_chg = True
+                    elif ctype in ("$memwr", "$memwr_v2"):
+                        mid = cparams.get("\\MEMID", "").strip('"').replace("\\\\", "\\")
+                        mmk = lm.get(mid, 0)
+                        if mmk:
+                            if _sig_mark_masked(cconns.get("\\DATA", []), mmk, lw, wi):
+                                local_chg = True
+                            if _sig_mark_masked(cconns.get("\\EN", []), mmk, lw, wi):
+                                local_chg = True
+                            for pn, xc in cconns.items():
+                                if pn not in ("\\DATA", "\\EN") and _sig_mark_all(xc, lw, wi):
+                                    local_chg = True
+                    else:
+                        any_live = False
+                        for pn, xc in cconns.items():
+                            if pn in _RTLIL_PRIM_OUT_PORTS and _sig_get_mask(xc, lw):
+                                any_live = True
+                                break
+                        if any_live:
+                            for pn, xc in cconns.items():
+                                if pn not in _RTLIL_PRIM_OUT_PORTS and _sig_mark_all(xc, lw, wi):
+                                    local_chg = True
+
+                for ctype, cconns in ir["child_cells"]:
+                    c_ports = irs[ctype]["ports"]
+                    c_lw = live_w[ctype]
+                    c_ext = ext_live_out[ctype]
+                    for pname, (pdir, _, _, _) in c_ports.items():
+                        chunks = cconns.get(pname)
+                        if not chunks:
+                            continue
+                        if pdir == "output":
+                            mk = _sig_get_mask(chunks, lw)
+                            if mk:
+                                old = c_ext.get(pname, 0)
+                                if (old | mk) != old:
+                                    c_ext[pname] = old | mk
+                                    dirty.add(ctype)
+                        elif pdir == "input":
+                            in_mk = c_lw.get(pname, 0)
+                            if in_mk and _sig_mark_masked(chunks, in_mk, lw, wi):
+                                local_chg = True
+                        elif pdir == "inout":
+                            if _sig_mark_all(chunks, lw, wi):
+                                local_chg = True
+
+                if not local_chg:
+                    break
+
+            for p in in_ports:
+                if lw.get(p, 0) != old_in[p]:
+                    dirty.update(parents_of[m])
+                    break
+
+    # Collect dead output bitmasks per module (port-preserving for both whole & partial dead outputs)
+    dead_map: dict[str, dict[str, tuple[int, int, int]]] = {}
+    whole_ports = 0
+    partial_ports = 0
+    total_dead_bits = 0
+    per_mod_summary: dict[str, dict[str, str]] = {}
+
+    for m, ir in irs.items():
+        if m == top_key:
+            continue
+        for pname, (pdir, w, off, upto) in ir["ports"].items():
+            if pdir != "output" or upto:
+                continue
+            full = (1 << w) - 1
+            lmask = ext_live_out[m].get(pname, 0) & full
+            if lmask != full:
+                dead_map.setdefault(m, {})[pname] = (lmask, w, off)
+                dead_cnt = w - bin(lmask).count("1")
+                total_dead_bits += dead_cnt
+                if lmask == 0:
+                    whole_ports += 1
+                else:
+                    partial_ports += 1
+                per_mod_summary.setdefault(m.lstrip("\\"), {})[pname.lstrip("\\")] = f"{dead_cnt}/{w}b"
+
+    # Rewrite modules cleanly: rename internal uses of pruned outputs -> \P$__dp_int,
+    # keep output port declarations intact, and emit zero-tied slice connect before module `end`.
     out_mods: dict[str, str] = {}
-    pruned_summary: dict[str, list[str]] = {}
     for mname, body in mods.items():
-        dead_here = pruned[mname]
-        if dead_here:
-            pruned_summary[mname.lstrip("\\")] = sorted(p.lstrip("\\") for p in dead_here)
+        if mname in blackboxes or mname not in dead_map:
+            out_mods[mname] = body
+            continue
+        pd_here = dead_map[mname]
+        rep_map = {p: f"{p}$__dp_int" for p in pd_here}
+
+        def _rep_toks(text: str) -> str:
+            return " ".join(rep_map.get(t, t) for t in text.split(" "))
+
+        lines = body.splitlines(keepends=True)
+        last_end_idx = max(i for i, l in enumerate(lines) if l.strip() == "end")
         new_lines: list[str] = []
-        port_idx = 1
-        in_cell_type: str | None = None
-        for line in body.splitlines(keepends=True):
-            # Rewrite wire port declarations in this module
+        in_cell = False
+
+        for idx, line in enumerate(lines):
+            if idx == last_end_idx:
+                for pname, (lmask, w, off) in sorted(pd_here.items()):
+                    int_name = rep_map[pname]
+                    chunks: list[str] = []
+                    b = w - 1
+                    while b >= 0:
+                        is_live = bool((lmask >> b) & 1)
+                        hi = b
+                        while b >= 0 and bool((lmask >> b) & 1) == is_live:
+                            b -= 1
+                        lo = b + 1
+                        run_w = hi - lo + 1
+                        if is_live:
+                            if run_w == 1:
+                                chunks.append(f"{int_name} [{lo + off}]")
+                            else:
+                                chunks.append(f"{int_name} [{hi + off}:{lo + off}]")
+                        else:
+                            chunks.append(f"{run_w}'{'0' * run_w}")
+                    if len(chunks) == 1:
+                        new_lines.append(f"  connect {pname} {chunks[0]}\n")
+                    else:
+                        new_lines.append(f"  connect {pname} {{ {' '.join(chunks)} }}\n")
+                new_lines.append(line)
+                continue
+
             mw = re.match(
                 r"^(\s+wire\s+(?:width\s+\d+\s+)?(?:upto\s+)?(?:signed\s+)?(?:offset\s+\d+\s+)?)"
                 r"(input|output|inout)\s+\d+\s+(\S+)(\r?\n?)$",
                 line,
             )
             if mw:
-                prefix, pdir, pname, eol = mw.groups()
-                if pname in dead_here:
-                    new_lines.append(f"{prefix}{pname}{eol}")
-                else:
-                    new_lines.append(f"{prefix}{pdir} {port_idx} {pname}{eol}")
-                    port_idx += 1
+                prefix, _pdir, pname, eol = mw.groups()
+                new_lines.append(line)
+                if pname in pd_here:
+                    new_lines.append(f"{prefix}{rep_map[pname]}{eol}")
                 continue
 
-            mc = re.match(r"^\s+cell\s+(\S+)\s+(\S+)", line)
-            if mc:
-                in_cell_type = mc.group(1) if mc.group(1) in known else None
+            s = line.strip()
+            if s.startswith(("wire ", "attribute ", "parameter ", "module ", "memory ")):
                 new_lines.append(line)
                 continue
-            if in_cell_type is not None:
-                if line.strip() == "end":
-                    in_cell_type = None
+
+            if s.startswith("cell "):
+                in_cell = True
+                new_lines.append(line)
+                continue
+
+            if in_cell:
+                if s == "end":
+                    in_cell = False
                     new_lines.append(line)
                     continue
-                mconn = re.match(r"^\s+connect\s+(\S+)\s+", line)
-                if mconn and mconn.group(1) in pruned.get(in_cell_type, set()):
+                mconn = re.match(r"^(\s+connect\s+\S+\s+)(.*?)(\r?\n?)$", line)
+                if mconn:
+                    new_lines.append(mconn.group(1) + _rep_toks(mconn.group(2)) + mconn.group(3))
                     continue
-            new_lines.append(line)
+                new_lines.append(line)
+                continue
+
+            m_eol = re.match(r"^(.*?)(\r?\n?)$", line)
+            body_part, eol = m_eol.groups() if m_eol else (line, "")
+            if s.startswith("memwr "):
+                m_mw = re.match(r"^(\s+memwr\s+\S+\s+)(.*)$", body_part)
+                if m_mw:
+                    new_lines.append(m_mw.group(1) + _rep_toks(m_mw.group(2)) + eol)
+                    continue
+            new_lines.append(_rep_toks(body_part) + eol)
+
         out_mods[mname] = "".join(new_lines)
-    return out_mods, pruned_summary
+
+    summary: dict[str, Any] = {
+        "whole_dead_ports": whole_ports,
+        "partial_dead_ports": partial_ports,
+        "total_dead_bits": total_dead_bits,
+        "liveness_waves": outer_iters,
+        "per_module": dict(sorted(per_mod_summary.items())),
+    }
+    return out_mods, summary
 
 
 def strip_src_attributes(rtlil_text: str) -> str:
@@ -760,11 +1479,16 @@ def compute_instance_multiplicities(
     return mult
 
 
-def audit_module_verilog(v_path: Path) -> dict[str, Any]:
+def audit_module_verilog(
+    v_path: Path,
+    sc_lib: str | ScLibProfile | None = None,
+) -> dict[str, Any]:
     """Audit one synthesized module's gate-level Verilog for cell counts and DRC-excluded cells."""
-    drc_excl = load_drc_exclude()
+    prof = get_sc_profile(sc_lib)
+    pfx = prof.prefix
+    drc_excl = load_drc_exclude(prof)
     text = v_path.read_text()
-    inst_cells = re.findall(r"\b((?:sky130_fd_sc_hd__|sky130_ck_)[A-Za-z0-9_]+)\s+", text)
+    inst_cells = re.findall(r"\b((?:sky130_fd_sc_(?:hd|hs)__|sky130_ck_)[A-Za-z0-9_]+)\s+", text)
     sram2k = len(re.findall(r"\bsky130_sram_2kbyte_1rw1r_32x512_8\s+", text))
     sram1k = len(re.findall(r"\bsky130_sram_1kbyte_1rw1r_32x256_8\s+", text))
 
@@ -772,6 +1496,7 @@ def audit_module_verilog(v_path: Path) -> dict[str, Any]:
     zero_drive: dict[str, int] = {}
     custom_cells: dict[str, int] = {}
     buf1_cnt = 0
+    buf_tot = 0
     dfxtp_cnt = 0
     dfrtp_cnt = 0
     for c in inst_cells:
@@ -779,11 +1504,13 @@ def audit_module_verilog(v_path: Path) -> dict[str, Any]:
             drc_violations[c] = drc_violations.get(c, 0) + 1
         if c.endswith("_0"):
             zero_drive[c] = zero_drive.get(c, 0) + 1
-        if c == "sky130_fd_sc_hd__buf_1":
+        if c == f"{pfx}buf_1":
             buf1_cnt += 1
-        if c.startswith("sky130_fd_sc_hd__dfxtp_") or c.startswith("sky130_ck_dfxtp_"):
+        if c.startswith(f"{pfx}buf_") or c.startswith(f"{pfx}bufbuf_"):
+            buf_tot += 1
+        if c.startswith(f"{pfx}dfxtp_") or c.startswith("sky130_ck_dfxtp_"):
             dfxtp_cnt += 1
-        if c.startswith("sky130_fd_sc_hd__dfrtp_"):
+        if c.startswith(f"{pfx}dfrtp_"):
             dfrtp_cnt += 1
         if c.startswith("sky130_ck_"):
             custom_cells[c] = custom_cells.get(c, 0) + 1
@@ -795,6 +1522,7 @@ def audit_module_verilog(v_path: Path) -> dict[str, Any]:
         "dfxtp_ff_count": dfxtp_cnt,
         "dfrtp_ff_count": dfrtp_cnt,
         "buf_1_count": buf1_cnt,
+        "buf_total_count": buf_tot,
         "custom_cells": custom_cells,
         "drc_excluded_cells": drc_violations,
         "zero_drive_cells": zero_drive,
@@ -804,8 +1532,10 @@ def audit_module_verilog(v_path: Path) -> dict[str, Any]:
 def aggregate_hierarchical_audit(
     mod_results: dict[str, dict[str, Any]],
     mult_by_clean: dict[str, int],
+    sc_lib: str | ScLibProfile | None = None,
 ) -> dict[str, Any]:
     """Compute exact elaborated chip totals by weighting each unique module by its hierarchy multiplicity."""
+    prof = get_sc_profile(sc_lib)
     tot_std = 0
     tot_area = 0.0
     tot_2k = 0
@@ -813,13 +1543,14 @@ def aggregate_hierarchical_audit(
     tot_dfxtp = 0
     tot_dfrtp = 0
     tot_buf1 = 0
+    tot_buf = 0
     drc_viols: dict[str, int] = {}
     zero_drv: dict[str, int] = {}
     custom_tot: dict[str, int] = {}
 
     for cname, r in mod_results.items():
         m = mult_by_clean.get(cname, 1)
-        a = audit_module_verilog(Path(r["verilog"]))
+        a = audit_module_verilog(Path(r["verilog"]), sc_lib=prof)
         tot_std += m * a["stdcell_instances"]
         tot_area += m * float(r["stdcell_area_um2"])
         tot_2k += m * a["sram_2kb_macros"]
@@ -827,6 +1558,7 @@ def aggregate_hierarchical_audit(
         tot_dfxtp += m * a["dfxtp_ff_count"]
         tot_dfrtp += m * a["dfrtp_ff_count"]
         tot_buf1 += m * a["buf_1_count"]
+        tot_buf += m * a["buf_total_count"]
         for k, v in a["custom_cells"].items():
             custom_tot[k] = custom_tot.get(k, 0) + m * v
         for k, v in a["drc_excluded_cells"].items():
@@ -843,6 +1575,7 @@ def aggregate_hierarchical_audit(
         "dfxtp_ff_count": tot_dfxtp,
         "dfrtp_ff_count": tot_dfrtp,
         "buf_1_count": tot_buf1,
+        "buf_total_count": tot_buf,
         "custom_cell_count": sum(custom_tot.values()),
         "custom_cells": dict(sorted(custom_tot.items())),
         "drc_excluded_cell_count": sum(drc_viols.values()),
@@ -851,9 +1584,15 @@ def aggregate_hierarchical_audit(
     }
 
 
-def build_fastdff_lib(merged_lib: Path, dst_lib: Path) -> Path:
-    """Create a dfflibmap Liberty that drops sky130_fd_sc_hd__dfxtp_* so unreset FFs map
-    to sky130_ck_dfxtp_fast while async-reset FFs still map cleanly to sky130_fd_sc_hd__dfrtp_*."""
+def build_fastdff_lib(
+    merged_lib: Path,
+    dst_lib: Path,
+    sc_lib: str | ScLibProfile | None = None,
+) -> Path:
+    """Create a dfflibmap Liberty that drops `<prefix>dfxtp_*` so unreset FFs map
+    to custom DFFs while async-reset FFs still map cleanly to `<prefix>dfrtp_*`."""
+    prof = get_sc_profile(sc_lib)
+    dfxtp_pfx = f"{prof.prefix}dfxtp_"
     cell_re = re.compile(r'^\s*cell\s*\(\s*"([^"]+)"\s*\)\s*\{')
     out: list[str] = []
     skipping = False
@@ -861,7 +1600,7 @@ def build_fastdff_lib(merged_lib: Path, dst_lib: Path) -> Path:
     for line in merged_lib.read_text().splitlines(keepends=True):
         if not skipping:
             m = cell_re.match(line)
-            if m and m.group(1).startswith("sky130_fd_sc_hd__dfxtp_"):
+            if m and m.group(1).startswith(dfxtp_pfx):
                 skipping = True
                 depth = line.count("{") - line.count("}")
                 if depth <= 0:
@@ -896,8 +1635,10 @@ def synthesize_single_module(
     force_miss: bool,
     use_extra_dff: bool = False,
     fastdff_lib: Path | None = None,
+    sc_lib: str | ScLibProfile | None = None,
 ) -> dict[str, Any]:
     """Synthesize one module with Yosys + ABC, or return immediately on SHA-256 cache hit."""
+    prof = get_sc_profile(sc_lib)
     sha12 = cache_key[:12]
     cache_v = cache_dir / f"{clean_name}_{sha12}.v"
     cache_meta = cache_dir / f"{clean_name}_{sha12}.meta.json"
@@ -920,7 +1661,7 @@ def synthesize_single_module(
     in_il.write_text("autoidx 1\n" + child_stub_rtlil + canonical_rtlil)
 
     abc_constr = mod_work / "abc.constr"
-    abc_constr.write_text(f"set_driving_cell sky130_fd_sc_hd__buf_4\nset_load {abc_load_ff:.1f}\n")
+    abc_constr.write_text(f"set_driving_cell {prof.drv_cell}\nset_load {abc_load_ff:.1f}\n")
 
     tmp_v = mod_work / f"{clean_name}_synth.v"
     ys_file = mod_work / f"{clean_name}_synth.ys"
@@ -966,19 +1707,20 @@ def synthesize_single_module(
         dff_lib_use = fastdff_lib if (use_extra_dff and fastdff_lib is not None) else synth_lib
         cmds += [
             f"dfflibmap -liberty {dff_lib_use}",
+            "opt_clean -purge",
             f"abc -D {abc_ps} -liberty {synth_lib} -constr {abc_constr} -script {abc_script}",
             "splitnets",
             "opt_clean -purge",
-            "hilomap -hicell sky130_fd_sc_hd__conb_1 HI -locell sky130_fd_sc_hd__conb_1 LO",
-            "insbuf -buf sky130_fd_sc_hd__buf_2 A X",
-            "rename -hide w:* t:sky130_fd_sc_hd__* t:sky130_ck_*",
+            f"hilomap -hicell {prof.conb_cell} HI -locell {prof.conb_cell} LO",
+            f"insbuf -buf {prof.insbuf_cell} A X",
+            f"rename -hide w:* t:{prof.prefix}* t:sky130_ck_*",
             "opt_clean -purge",
         ]
     else:
         cmds += [
             "opt_clean -purge",
-            "hilomap -hicell sky130_fd_sc_hd__conb_1 HI -locell sky130_fd_sc_hd__conb_1 LO",
-            "insbuf -buf sky130_fd_sc_hd__buf_2 A X",
+            f"hilomap -hicell {prof.conb_cell} HI -locell {prof.conb_cell} LO",
+            f"insbuf -buf {prof.insbuf_cell} A X",
             "opt_clean -purge",
         ]
 
@@ -1011,6 +1753,7 @@ def synthesize_single_module(
     meta = {
         "module": clean_name,
         "base_module": base_name,
+        "sc_lib": prof.name,
         "sha256": cache_key,
         "cells": cell_cnt,
         "stdcell_area_um2": area_val,
@@ -1047,21 +1790,24 @@ def run_incremental_synth(
     extra_maps: list[Path],
     abc_script: str = ABC_SCRIPT_DEFAULT,
     extra_dff_modules: set[str] | None = None,
+    sc_lib: str | ScLibProfile = "hd",
 ) -> tuple[Path, dict[str, Any]]:
     """Run SHA-256 cached parallel bottom-up hierarchical synthesis."""
+    prof = get_sc_profile(sc_lib)
     t_total0 = time.time()
     work.mkdir(parents=True, exist_ok=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Filtered synthesis liberty (with buf_1/inv_1 excluded & custom cells merged)
     synth_lib = build_filtered_lib(
-        LIB_SS,
-        work / "synth_ss_filtered.lib",
+        prof.lib_ss,
+        work / f"synth_{prof.name}_ss_filtered.lib",
         extra_libs=extra_lib_ss,
         ban_weak_bufs=True,
+        sc_lib=prof,
     )
     fastdff_lib = (
-        build_fastdff_lib(synth_lib, work / "synth_ss_fastdff.lib")
+        build_fastdff_lib(synth_lib, work / f"synth_{prof.name}_ss_fastdff.lib", sc_lib=prof)
         if (extra_lib_ss and extra_dff_modules)
         else None
     )
@@ -1097,14 +1843,17 @@ def run_incremental_synth(
     elab_ys.write_text("\n".join(elab_cmds) + "\n")
     _, dt_elab = run_cmd([str(YOSYS), "-q", "-s", str(elab_ys)], work, work / "01_elab_hier.log", timeout=300)
 
-    # 4. Split, cleanly rename $paramod modules, prune dead outputs, build stubs & SHA-256 keys
+    # 4. Split, cleanly rename $paramod modules, bit-level dead-output prune, build stubs & SHA-256 keys
     t_part0 = time.time()
     raw_mods = split_rtlil_modules(hier_il.read_text())
     rename_map, clean_to_base = build_clean_name_map(list(raw_mods.keys()))
     mods = apply_rtlil_renames(raw_mods, rename_map)
     top_key = f"\\{top}"
     if top_key not in mods:
-        raise RuntimeError(f"Top module {top_key} missing after hierarchy elaboration")
+        cands = [k for k in mods if clean_to_base.get(k.lstrip("\\")) == top]
+        if not cands:
+            raise RuntimeError(f"Top module {top_key} missing after hierarchy elaboration")
+        top_key = cands[0]
 
     mods, pruned_outputs = prune_dead_outputs(mods, top_key)
 
@@ -1133,17 +1882,16 @@ def run_incremental_synth(
         mod_ports_here = {p.lstrip("\\") for p, _, _, _ in parse_rtlil_ports(mods[m])}
         is_seq = "clk_i" in mod_ports_here
 
-        # Timing-aware per-module ABC budget: in hierarchical designs, combinational submodules
-        # share a clock cycle across module boundaries so they get tighter budgets & 60fF boundary load.
+        # Timing-aware per-module ABC budget & realistic 30 fF hierarchical boundary load
         if not is_multi_mod:
-            abc_ps = int(max(1200, period_ns * 1000.0 * 0.78))
+            abc_ps = int(max(1000, period_ns * 1000.0 * 0.78))
             abc_load_ff = 20.0
         elif not is_seq:
-            abc_ps = int(max(1000, period_ns * 1000.0 * 0.25))
-            abc_load_ff = 60.0
+            abc_ps = int(max(900, period_ns * 1000.0 * 0.25))
+            abc_load_ff = 30.0
         else:
-            abc_ps = int(max(1500, period_ns * 1000.0 * 0.42))
-            abc_load_ff = 60.0
+            abc_ps = int(max(1200, period_ns * 1000.0 * 0.42))
+            abc_load_ff = 30.0
 
         dff_set = extra_dff_modules or set()
         use_extra_dff = bool(
@@ -1157,6 +1905,7 @@ def run_incremental_synth(
         )
         hash_payload = "\n".join([
             FLOW_SCHEMA_VERSION,
+            f"sc_lib={prof.name}",
             f"period_ns={period_ns:.6f}",
             f"abc_ps={abc_ps}",
             f"abc_load_ff={abc_load_ff:.1f}",
@@ -1166,6 +1915,7 @@ def run_incremental_synth(
             f"ck_map_order={'v2' if extra_maps else 'v1'}",
             f"use_extra_dff={int(use_extra_dff)}",
             f"is_logic={int(is_logic)}",
+            "post_dff_opt_clean=1",
             "---CHILD_STUBS---",
             child_stub_text,
             "---MODULE_RTLIL---",
@@ -1202,8 +1952,9 @@ def run_incremental_synth(
     t_par0 = time.time()
     mod_results: dict[str, dict[str, Any]] = {}
     print(
-        f"  [partition] {len(rtl_mod_keys)} RTL modules ({len(blackboxes)} macros), "
-        f"pruned dead outputs={sum(len(v) for v in pruned_outputs.values())}, jobs={jobs}",
+        f"  [partition] sc_lib={prof.name} ({prof.lib_name}) | {len(rtl_mod_keys)} RTL modules ({len(blackboxes)} macros), "
+        f"pruned dead outputs={pruned_outputs['whole_dead_ports']} whole + {pruned_outputs['partial_dead_ports']} partial "
+        f"({pruned_outputs['total_dead_bits']} dead bits in {dt_part:.1f}s), jobs={jobs}",
         flush=True,
     )
 
@@ -1228,6 +1979,7 @@ def run_incremental_synth(
             force_miss=t["force_miss"],
             use_extra_dff=t["use_extra_dff"],
             fastdff_lib=fastdff_lib,
+            sc_lib=prof,
         )
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
@@ -1245,7 +1997,7 @@ def run_incremental_synth(
     topo_keys = topo_sort_modules(rtl_mod_keys, deps)
     hier_v = work / f"{top}_hier_synth.v"
     chunks = [
-        f"// CoreKernel-O2 Bottom-Up Hierarchical Gate-Level Netlist ({top})\n",
+        f"// CoreKernel-O2 Bottom-Up Hierarchical Gate-Level Netlist ({top}, {prof.lib_name})\n",
         f"// Generated by pnr/run_incremental_flow.py ({len(topo_keys)} modules)\n\n",
     ]
     for mk in topo_keys:
@@ -1258,7 +2010,7 @@ def run_incremental_synth(
     dt_asm = time.time() - t_asm0
 
     # 7. Elaborated hierarchical audit (multiplicity-weighted cell/area/FF/macro totals & 0 DRC-excluded check)
-    audit = aggregate_hierarchical_audit(mod_results, mult_by_clean)
+    audit = aggregate_hierarchical_audit(mod_results, mult_by_clean, sc_lib=prof)
     if audit["drc_excluded_cell_count"] != 0:
         raise RuntimeError(f"DRC-excluded cells detected in netlist: {audit['drc_excluded_cells']}")
 
@@ -1274,6 +2026,8 @@ def run_incremental_synth(
 
     info = {
         "top_module": top,
+        "sc_lib": prof.name,
+        "sc_lib_name": prof.lib_name,
         "hier_netlist": hier_v.relative_to(REPO).as_posix(),
         "module_count": len(rtl_mod_keys),
         "elaborated_rtl_module_instances": sum(mult_by_clean.get(m.lstrip("\\"), 1) for m in rtl_mod_keys),
@@ -1282,18 +2036,21 @@ def run_incremental_synth(
         "cache_hit_ratio": round(hits / max(1, len(rtl_mod_keys)), 4),
         "pruned_dead_outputs": pruned_outputs,
         "abc_script": abc_script,
-        "abc_banned_weak_bufs": sorted(ABC_BAN_WEAK_BUFS),
+        "abc_banned_weak_bufs": sorted(prof.weak_bufs),
         "synth_stdcell_instances": audit["stdcell_instances"],
         "synth_stdcell_area_um2": audit["stdcell_area_um2"],
+        "synth_stdcell_area_mm2": round(audit["stdcell_area_um2"] / 1e6, 4),
         "sram_2kb_macros": audit["sram_2kb_macros"],
         "sram_1kb_macros": audit["sram_1kb_macros"],
         "sram_macro_area_um2": audit["sram_macro_area_um2"],
         "dfxtp_ff_count": audit["dfxtp_ff_count"],
         "dfrtp_ff_count": audit["dfrtp_ff_count"],
         "buf_1_count": audit["buf_1_count"],
+        "buf_total_count": audit["buf_total_count"],
         "custom_cell_count": audit["custom_cell_count"],
         "custom_cells": audit["custom_cells"],
         "drc_excluded_cell_count": audit["drc_excluded_cell_count"],
+        "drc_excluded_cells": audit["drc_excluded_cells"],
         "zero_drive_cell_count": audit["zero_drive_cell_count"],
         "timing_breakdown_s": {
             "sv2v_s": round(dt_sv2v, 2),
@@ -1324,7 +2081,15 @@ def detect_top_ports(netlist_path: Path, top: str) -> tuple[bool, bool]:
     return has_clk, has_rst
 
 
-def write_sdc(sdc_path: Path, period_ns: float, has_clk: bool, has_rst: bool, post_route: bool = False) -> None:
+def write_sdc(
+    sdc_path: Path,
+    period_ns: float,
+    has_clk: bool,
+    has_rst: bool,
+    post_route: bool = False,
+    sc_lib: str | ScLibProfile | None = None,
+) -> None:
+    prof = get_sc_profile(sc_lib)
     half = period_ns / 2.0
     if has_clk:
         lines = [
@@ -1342,7 +2107,7 @@ def write_sdc(sdc_path: Path, period_ns: float, has_clk: bool, has_rst: bool, po
             '  if {$pn ne "clk_i" && $pn ne "rst_ni"} { lappend all_in $p }',
             "}",
             "if {[llength $all_in] > 0} {",
-            "  set_driving_cell -lib_cell sky130_fd_sc_hd__buf_4 -pin X $all_in",
+            f"  set_driving_cell -lib_cell {prof.drv_cell} -pin X $all_in",
             "  set_input_delay -clock clk -max 1.20 $all_in",
             "  set_input_delay -clock clk -min 0.10 $all_in",
             "}",
@@ -1359,7 +2124,7 @@ def write_sdc(sdc_path: Path, period_ns: float, has_clk: bool, has_rst: bool, po
             "set_max_fanout 16 [current_design]",
             "set_max_transition 0.75 [current_design]",
             "set_load 0.020 [all_outputs]",
-            "set_driving_cell -lib_cell sky130_fd_sc_hd__buf_4 -pin X [all_inputs]",
+            f"set_driving_cell -lib_cell {prof.drv_cell} -pin X [all_inputs]",
             f"set_input_delay -clock vclk -max {io_delay:.4g} [all_inputs]",
             "set_input_delay -clock vclk -min 0.00 [all_inputs]",
             f"set_output_delay -clock vclk -max {io_delay:.4g} [all_outputs]",
@@ -1388,30 +2153,35 @@ def run_synth_sta_3corner(
     extra_lib_tt: list[Path],
     extra_lib_ss: list[Path],
     extra_lib_ff: list[Path],
+    sc_lib: str | ScLibProfile = "hd",
 ) -> dict[str, Any]:
     """Post-synthesis 3-corner OpenSTA with TT 1.0x / SS 1.85x / FF 0.65x OpenRAM derates."""
+    prof = get_sc_profile(sc_lib)
     has_clk, has_rst = detect_top_ports(synth_v, top)
     sdc = work / f"{top}_synth.sdc"
-    write_sdc(sdc, period_ns, has_clk=has_clk, has_rst=has_rst, post_route=False)
+    write_sdc(sdc, period_ns, has_clk=has_clk, has_rst=has_rst, post_route=False, sc_lib=prof)
+
+    sram2k_patched = build_patched_sram_lib(SRAM2K_LIB, work / "sram2k_patched.lib")
+    sram1k_patched = build_patched_sram_lib(SRAM1K_LIB, work / "sram1k_patched.lib")
 
     corners = [
-        ("tt_025C_1v80", LIB_TT, extra_lib_tt, 1.00, 1.00),
-        ("ss_100C_1v60", LIB_SS, extra_lib_ss, 1.85, 1.85),
-        ("ff_n40C_1v95", LIB_FF, extra_lib_ff, 0.65, 0.65),
+        ("tt_025C_1v80", prof.lib_tt, extra_lib_tt, 1.00, 1.00),
+        ("ss_100C_1v60", prof.lib_ss, extra_lib_ss, 1.85, 1.85),
+        ("ff_n40C_1v95", prof.lib_ff, extra_lib_ff, 0.65, 0.65),
     ]
     res: dict[str, Any] = {}
     for cname, lib_p, elibs, sram_late, sram_early in corners:
         tcl = work / f"sta_synth_{cname}.tcl"
         lef_lines = [
-            f"read_lef {TLEF_NOM}",
-            f"read_lef {SC_LEF}",
+            f"read_lef {prof.tlef}",
+            f"read_lef {prof.sc_lef}",
             f"read_lef {SRAM2K_LEF}",
             f"read_lef {SRAM1K_LEF}",
         ] + [f"read_lef {p}" for p in extra_lefs]
         lib_lines = [
             f"read_liberty {lib_p}",
-            f"read_liberty {SRAM2K_LIB}",
-            f"read_liberty {SRAM1K_LIB}",
+            f"read_liberty {sram2k_patched}",
+            f"read_liberty {sram1k_patched}",
         ] + [f"read_liberty {p}" for p in elibs]
 
         tcl.write_text(
@@ -1420,7 +2190,7 @@ def run_synth_sta_3corner(
 read_verilog {synth_v}
 link_design {top}
 read_sdc {sdc}
-{openroad_dont_use_tcl()}
+{openroad_dont_use_tcl(prof)}
 set_wire_rc -signal -layer met2
 set_wire_rc -clock -layer met3
 foreach m [get_cells -quiet -hier * -filter "ref_name =~ sky130_sram_*"] {{
@@ -1467,27 +2237,46 @@ puts "HOLD_TNS: [sta::total_negative_slack -min]"
 # Part 2: 5-Stage .odb Checkpointed P&R + Hardened Macro Export + Signoff
 # =============================================================================
 
-def _tcl_load_libs(extra_lib_ss: list[Path], extra_lib_ff: list[Path]) -> str:
+def _tcl_load_libs(
+    extra_lib_tt: list[Path],
+    extra_lib_ss: list[Path],
+    extra_lib_ff: list[Path],
+    sc_lib: str | ScLibProfile | None = None,
+    sram2k_lib: Path | None = None,
+    sram1k_lib: Path | None = None,
+) -> str:
+    prof = get_sc_profile(sc_lib)
+    s2k = sram2k_lib or SRAM2K_LIB
+    s1k = sram1k_lib or SRAM1K_LIB
     lines = [
-        "define_corners ss ff",
-        f"read_liberty -corner ss {LIB_SS}",
-        f"read_liberty -corner ff {LIB_FF}",
-        f"read_liberty -corner ss {SRAM2K_LIB}",
-        f"read_liberty -corner ff {SRAM2K_LIB}",
-        f"read_liberty -corner ss {SRAM1K_LIB}",
-        f"read_liberty -corner ff {SRAM1K_LIB}",
+        "define_corners ss tt ff",
+        f"read_liberty -corner ss {prof.lib_ss}",
+        f"read_liberty -corner tt {prof.lib_tt}",
+        f"read_liberty -corner ff {prof.lib_ff}",
+        f"read_liberty -corner ss {s2k}",
+        f"read_liberty -corner tt {s2k}",
+        f"read_liberty -corner ff {s2k}",
+        f"read_liberty -corner ss {s1k}",
+        f"read_liberty -corner tt {s1k}",
+        f"read_liberty -corner ff {s1k}",
     ]
     for p in extra_lib_ss:
         lines.append(f"read_liberty -corner ss {p}")
+    for p in extra_lib_tt:
+        lines.append(f"read_liberty -corner tt {p}")
     for p in extra_lib_ff:
         lines.append(f"read_liberty -corner ff {p}")
     return "\n".join(lines)
 
 
-def _tcl_load_lefs(extra_lefs: list[Path]) -> str:
+def _tcl_load_lefs(
+    extra_lefs: list[Path],
+    sc_lib: str | ScLibProfile | None = None,
+) -> str:
+    prof = get_sc_profile(sc_lib)
     lines = [
-        f"read_lef {TLEF_NOM}",
-        f"read_lef {SC_LEF}",
+        f"read_lef {prof.tlef}",
+        f"read_lef {prof.sc_lef}",
         f"read_lef {SRAM2K_LEF}",
         f"read_lef {SRAM1K_LEF}",
     ]
@@ -1496,10 +2285,25 @@ def _tcl_load_lefs(extra_lefs: list[Path]) -> str:
     return "\n".join(lines)
 
 
-def _tcl_common_post_db(sdc: Path, has_clk: bool, propagated_clk: bool, include_routing_layers: bool = True) -> str:
+def _tcl_make_tracks(sc_lib: str | ScLibProfile | None = None) -> str:
+    prof = get_sc_profile(sc_lib)
+    return "\n".join(
+        f"make_tracks {lyr:<4s} -x_offset {xo} -x_pitch {xp} -y_offset {yo} -y_pitch {yp}"
+        for lyr, xo, xp, yo, yp in prof.tracks
+    )
+
+
+def _tcl_common_post_db(
+    sdc: Path,
+    has_clk: bool,
+    propagated_clk: bool,
+    include_routing_layers: bool = True,
+    sc_lib: str | ScLibProfile | None = None,
+) -> str:
+    prof = get_sc_profile(sc_lib)
     lines = [
         f"read_sdc {sdc}",
-        openroad_dont_use_tcl(),
+        openroad_dont_use_tcl(prof),
         "set_wire_rc -signal -layer met2",
         "set_wire_rc -clock -layer met3",
     ]
@@ -1514,6 +2318,69 @@ def _tcl_common_post_db(sdc: Path, has_clk: bool, propagated_clk: bool, include_
     if has_clk and propagated_clk:
         lines.append("set_propagated_clock [all_clocks]")
     return "\n".join(lines)
+
+
+def _compute_plan_c_die(
+    stdcell_area_um2: float,
+    sram_2kb: int = 4,
+    sram_1kb: int = 4,
+    sc_lib: str | ScLibProfile = "hd",
+) -> tuple[float, float, float, float]:
+    """Compute clean Plan C die dimensions (x0, y0, w, h) targeting ~52-58% effective stdcell util
+    (raw stdcell utilization ~42% + 2-site padding/tapcells/buffers -> ~52-56% effective),
+    respecting Plan C 8-macro geometric clearances and 50 um PDN grid alignment."""
+    prof = get_sc_profile(sc_lib)
+    halo = 12.0
+    macro_halo_area = (
+        sram_2kb * (683.10 + 2 * halo) * (416.54 + 2 * halo)
+        + sram_1kb * (479.78 + 2 * halo) * (397.50 + 2 * halo)
+    )
+    if stdcell_area_um2 <= 0.0:
+        # Sensible fallback if synth_info wasn't passed (e.g. resuming from pre-existing netlist)
+        stdcell_area_um2 = 3.05e6 if prof.name == "hs" else 2.20e6
+    raw_std_util_target = 0.42
+    core_area_needed = macro_halo_area + (stdcell_area_um2 / raw_std_util_target)
+    ar = 1.09
+    min_h = 2750.0
+    min_w = 3000.0
+    h_raw = max(min_h, math.sqrt(core_area_needed / ar) + 30.0)
+    h = math.ceil(h_raw / 50.0) * 50.0
+    w_raw = max(min_w, h * ar)
+    w = math.ceil(w_raw / 50.0) * 50.0
+    return (0.0, 0.0, float(w), float(h))
+
+
+def _tcl_report_3corner_block(tag: str, period_ns: float) -> str:
+    """Emit Tcl that reports honest SS (1.85x SRAM), FF hold (0.65x SRAM), and TT (1.00x SRAM)."""
+    return f"""
+puts "=== {tag} ==="
+set _ss_wns [sta::worst_slack -corner ss -max]
+set _ss_tns [sta::total_negative_slack -corner ss -max]
+set _ff_hld [sta::worst_slack -corner ff -min]
+foreach _m [get_cells -quiet -hier * -filter "ref_name =~ sky130_sram_*"] {{
+  catch {{ set_timing_derate -cell_delay -late 1.00 $_m }}
+  catch {{ set_timing_derate -cell_delay -early 1.00 $_m }}
+}}
+set _tt_wns [sta::worst_slack -corner tt -max]
+set _tt_tns [sta::total_negative_slack -corner tt -max]
+foreach _m [get_cells -quiet -hier * -filter "ref_name =~ sky130_sram_*"] {{
+  catch {{ set_timing_derate -cell_delay -late 1.85 $_m }}
+  catch {{ set_timing_derate -cell_delay -early 0.65 $_m }}
+}}
+set _ss_ns [expr {{abs($_ss_wns) < 1e-6 && $_ss_wns != 0.0 ? $_ss_wns * 1e9 : $_ss_wns}}]
+set _tt_ns [expr {{abs($_tt_wns) < 1e-6 && $_tt_wns != 0.0 ? $_tt_wns * 1e9 : $_tt_wns}}]
+set _ss_eff [expr {{{period_ns:.6f} - $_ss_ns}}]
+set _tt_eff [expr {{{period_ns:.6f} - $_tt_ns}}]
+set _ss_fmax [expr {{$_ss_eff > 0.05 ? 1000.0 / $_ss_eff : 0.0}}]
+set _tt_fmax [expr {{$_tt_eff > 0.05 ? 1000.0 / $_tt_eff : 0.0}}]
+puts "{tag}_SS_WNS: $_ss_wns"
+puts "{tag}_SS_TNS: $_ss_tns"
+puts [format "{tag}_SS_FMAX_MHZ: %.2f" $_ss_fmax]
+puts "{tag}_TT_WNS: $_tt_wns"
+puts "{tag}_TT_TNS: $_tt_tns"
+puts [format "{tag}_TT_FMAX_MHZ: %.2f" $_tt_fmax]
+puts "{tag}_FF_HOLD_WNS: $_ff_hld"
+"""
 
 
 def generate_liberty_from_extracted(
@@ -1661,11 +2528,18 @@ def generate_liberty_from_extracted(
     }
 
 
-def validate_exported_macro(top: str, work: Path, macro_lef: Path, macro_lib: Path) -> dict[str, Any]:
+def validate_exported_macro(
+    top: str,
+    work: Path,
+    macro_lef: Path,
+    macro_lib: Path,
+    sc_lib: str | ScLibProfile | None = None,
+) -> dict[str, Any]:
     """Validate exported hardened macro .lef and .lib by reading them back into OpenROAD."""
+    prof = get_sc_profile(sc_lib)
     tcl = work / "05b_validate_macro.tcl"
     tcl.write_text(f"""
-read_lef {TLEF_NOM}
+read_lef {prof.tlef}
 read_lef {macro_lef}
 read_liberty {macro_lib}
 report_lib_cell {top}
@@ -1694,15 +2568,17 @@ def render_layout_png(
     def_path: Path,
     png_out: Path,
     extra_lefs: list[Path] | None = None,
+    sc_lib: str | ScLibProfile | None = None,
 ) -> None:
     """Render publication-grade multi-layer silicon layout PNG (stdcells + PDN + met1-met5 wires) from DEF."""
+    prof = get_sc_profile(sc_lib)
     scripts_dir = REPO / "scripts"
     if (scripts_dir / "render_real_layout.py").is_file() and def_path.is_file():
         if str(scripts_dir) not in sys.path:
             sys.path.insert(0, str(scripts_dir))
         import render_real_layout as rrl  # type: ignore
 
-        lef_files = [SC_LEF, SRAM2K_LEF, SRAM1K_LEF] + list(extra_lefs or [])
+        lef_files = [prof.sc_lef, SRAM2K_LEF, SRAM1K_LEF] + list(extra_lefs or [])
         lef_macros = rrl.parse_lef_files(lef_files)
         def_data = rrl.parse_def(def_path, lef_macros, parse_nets=True)
 
@@ -1796,7 +2672,7 @@ def render_layout_png(
         fig.text(
             0.5,
             0.926,
-            f"SKY130A 130 nm (sky130_fd_sc_hd)  ·  5-Stage .odb Checkpointed Flow  ·  {active_std:,} Active Cells · {wire_total:,} Wire Segs  ·  {signoff_str}",
+            f"SKY130A 130 nm ({prof.lib_name})  ·  5-Stage .odb Checkpointed Flow  ·  {active_std:,} Active Cells · {wire_total:,} Wire Segs  ·  {signoff_str}",
             color=rrl.TEXT_SUB,
             fontsize=9.3,
             ha="center",
@@ -1859,7 +2735,7 @@ def render_layout_png(
         comp_m = re.search(r"COMPONENTS\s+\d+\s*;(.*?)END COMPONENTS", text, re.S)
         if comp_m:
             for m in re.finditer(
-                r"-\s+\S+\s+sky130_fd_sc_hd__(?!fill_|decap_|tap)\S+[^;]*?\+\s+(?:PLACED|FIXED)\s+\(\s*(\d+)\s+(\d+)\s*\)",
+                rf"-\s+\S+\s+{re.escape(prof.prefix)}(?!fill_|decap_|tap)\S+[^;]*?\+\s+(?:PLACED|FIXED)\s+\(\s*(\d+)\s+(\d+)\s*\)",
                 comp_m.group(1),
                 re.S,
             ):
@@ -1868,7 +2744,7 @@ def render_layout_png(
     if xs:
         stride = max(1, len(xs) // 40000)
         sz = 4.0 if len(xs) < 2000 else (1.2 if len(xs) < 15000 else 0.4)
-        ax.scatter(xs[::stride], ys[::stride], s=sz, c="#34d399", alpha=0.65, linewidths=0, label="sky130_fd_sc_hd StdCells")
+        ax.scatter(xs[::stride], ys[::stride], s=sz, c="#34d399", alpha=0.65, linewidths=0, label=f"{prof.lib_name} StdCells")
     ax.set_xlim(-die_w * 0.05, die_w * 1.05)
     ax.set_ylim(-die_h * 0.05, die_h * 1.05)
     ax.set_aspect("equal")
@@ -1885,7 +2761,9 @@ def run_magic_drc_lvs(
     routed_pg_v: Path,
     extra_lefs: list[Path],
     extra_spices: list[Path],
+    sc_lib: str | ScLibProfile | None = None,
 ) -> dict[str, Any]:
+    prof = get_sc_profile(sc_lib)
     gds_out = work / f"{top}.gds"
     lvs_spice = work / f"{top}_lvs.spice"
     for old_ext in work.glob("*.ext"):
@@ -1895,6 +2773,8 @@ def run_magic_drc_lvs(
         mag_file.unlink()
 
     extra_mag_dirs: list[Path] = []
+    if prof.sc_mag_dir is not None and prof.sc_mag_dir.is_dir():
+        extra_mag_dirs.append(prof.sc_mag_dir)
     extra_lef_only: list[Path] = []
     for p in extra_lefs:
         cand_mag = p.parent.parent / "mag"
@@ -1909,7 +2789,7 @@ def run_magic_drc_lvs(
 drc off
 addpath {SRAM_REF}/maglef
 {extra_addpath_cmds}
-lef read {TLEF_NOM}
+lef read {prof.tlef}
 {extra_lef_cmds}
 def read {routed_def}
 load {top}
@@ -1975,17 +2855,17 @@ quit -noprompt
             b = b.replace("(.VGND", f"(.LO({w}),\n    .VGND", 1) if "(.VGND" in b else b.replace("(", f"(.LO({w}),\n    ", 1)
         return b
 
-    fixed = re.sub(r"sky130_fd_sc_hd__conb_1\s+\S+\s*\([^;]+\);", fix_conb, text)
+    fixed = re.sub(rf"{re.escape(prof.conb_cell)}\s+\S+\s*\([^;]+\);", fix_conb, text)
     if wires:
         wire_decl = "".join(f" wire {w};\n" for w in wires)
-        m_first = re.search(r"^\s*sky130_fd_sc_hd__", fixed, re.M)
+        m_first = re.search(rf"^\s*{re.escape(prof.prefix)}", fixed, re.M)
         if m_first:
             fixed = fixed[: m_first.start()] + wire_decl + fixed[m_first.start() :]
     pg_lvs = work / f"{top}_pg_lvs.v"
     pg_lvs.write_text(fixed)
 
     # Include OpenRAM SPICE if referenced in netlist, plus any --extra-spice
-    ref_spices = [SC_SPICE]
+    ref_spices = [prof.sc_spice]
     if "sky130_sram_2kbyte_1rw1r_32x512_8" in fixed and SRAM2K_SPICE.is_file():
         ref_spices.append(SRAM2K_SPICE)
     if "sky130_sram_1kbyte_1rw1r_32x256_8" in fixed and SRAM1K_SPICE.is_file():
@@ -2052,6 +2932,26 @@ quit
     }
 
 
+def _parse_3corner_tag(log: str, tag: str) -> dict[str, Any]:
+    def pval(k: str) -> float | None:
+        m = re.search(rf"^{re.escape(tag)}_{k}:\s*([-+]?[0-9.eE+-]+)", log, re.M)
+        return _norm_ns(m.group(1)) if m else None
+
+    def pflt(k: str) -> float | None:
+        m = re.search(rf"^{re.escape(tag)}_{k}:\s*([-+]?[0-9.eE+-]+)", log, re.M)
+        return round(float(m.group(1)), 2) if m else None
+
+    return {
+        "ss_wns_ns": pval("SS_WNS"),
+        "ss_tns_ns": pval("SS_TNS"),
+        "ss_fmax_mhz": pflt("SS_FMAX_MHZ"),
+        "tt_wns_ns": pval("TT_WNS"),
+        "tt_tns_ns": pval("TT_TNS"),
+        "tt_fmax_mhz": pflt("TT_FMAX_MHZ"),
+        "ff_hold_wns_ns": pval("FF_HOLD_WNS"),
+    }
+
+
 def run_checkpointed_pnr(
     top: str,
     work: Path,
@@ -2065,11 +2965,17 @@ def run_checkpointed_pnr(
     threads: int,
     signoff: bool,
     extra_lefs: list[Path],
+    extra_lib_tt: list[Path],
     extra_lib_ss: list[Path],
     extra_lib_ff: list[Path],
     extra_spices: list[Path],
+    sc_lib: str | ScLibProfile = "hd",
+    floorplan: str = "plan_c",
+    timing_driven: bool = True,
+    synth_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run 5-stage .odb checkpointed P&R flow with resumable stage boundaries and hardened macro export."""
+    prof = get_sc_profile(sc_lib)
     idx_from = STAGES.index(from_stage)
     idx_to = STAGES.index(to_stage)
     if idx_from > idx_to:
@@ -2079,12 +2985,37 @@ def run_checkpointed_pnr(
     has_clk, has_rst = detect_top_ports(synth_v, top)
     sdc_pre = work / f"{top}_pnr_prects.sdc"
     sdc_post = work / f"{top}_pnr_postcts.sdc"
-    write_sdc(sdc_pre, period_ns, has_clk=has_clk, has_rst=has_rst, post_route=False)
-    write_sdc(sdc_post, period_ns, has_clk=has_clk, has_rst=has_rst, post_route=True)
+    write_sdc(sdc_pre, period_ns, has_clk=has_clk, has_rst=has_rst, post_route=False, sc_lib=prof)
+    write_sdc(sdc_post, period_ns, has_clk=has_clk, has_rst=has_rst, post_route=True, sc_lib=prof)
+
+    # Patch OpenRAM max_transition (0.04 -> 0.50 ns) into work/ copies for OpenROAD PnR/STA
+    sram2k_patched = build_patched_sram_lib(SRAM2K_LIB, work / "sram2k_patched.lib")
+    sram1k_patched = build_patched_sram_lib(SRAM1K_LIB, work / "sram1k_patched.lib")
 
     stage_timings: dict[str, float] = {}
     macros_placed: list[dict[str, Any]] = []
     macro_meta_file = work / "01_fp_macros.json"
+    fp_meta: dict[str, Any] = {}
+    place_meta: dict[str, Any] = {}
+    cts_meta: dict[str, Any] = {}
+    grt_meta: dict[str, Any] = {}
+
+    # Detect 8-macro CPU for dynamic Plan C default die sizing when --die is not specified
+    if die_area is None and floorplan == "plan_c":
+        n2k = synth_info.get("sram_2kb_macros", 0) if synth_info else 0
+        n1k = synth_info.get("sram_1kb_macros", 0) if synth_info else 0
+        if synth_info is None and synth_v.is_file():
+            vtxt = synth_v.read_text()
+            n2k = len(re.findall(r"\bsky130_sram_2kbyte_1rw1r_32x512_8\s+", vtxt))
+            n1k = len(re.findall(r"\bsky130_sram_1kbyte_1rw1r_32x256_8\s+", vtxt))
+        if n2k == 4 and n1k == 4:
+            std_area = float(synth_info.get("synth_stdcell_area_um2", 0.0)) if synth_info else 0.0
+            die_area = _compute_plan_c_die(std_area, sram_2kb=n2k, sram_1kb=n1k, sc_lib=prof)
+            print(
+                f"  [plan_c] Dynamic default die for {prof.name} (std_area={std_area/1e6:.3f} mm2): "
+                f"{die_area[2]:.0f} x {die_area[3]:.0f} um ({die_area[2]*die_area[3]/1e6:.3f} mm2)",
+                flush=True,
+            )
 
     # ------------------------------------------------------------------
     # Stage 1: fp -> 01_fp_pdn.odb
@@ -2095,69 +3026,205 @@ def run_checkpointed_pnr(
             x0, y0, x1, y1 = die_area
             fp_cmd = (
                 f"initialize_floorplan -die_area {{{x0} {y0} {x1} {y1}}} "
-                f"-core_area {{{x0+15} {y0+15} {x1-15} {y1-15}}} -site unithd"
+                f"-core_area {{{x0+15} {y0+15} {x1-15} {y1-15}}} -site {prof.site}"
             )
         else:
-            fp_cmd = f"initialize_floorplan -utilization {util:.1f} -aspect_ratio 1.0 -core_space 15.0 -site unithd"
+            fp_cmd = f"initialize_floorplan -utilization {util:.1f} -aspect_ratio 1.0 -core_space 15.0 -site {prof.site}"
+
+        sx_p = prof.macro_snap_x_pitch_um
+        sx_o = prof.macro_snap_x_offset_um
+        sy_p = prof.macro_snap_y_pitch_um
+        sy_o = prof.macro_snap_y_offset_um
+        use_plan_c_flag = 1 if floorplan == "plan_c" else 0
 
         tcl = work / "01_stage_fp.tcl"
         tcl.write_text(f"""
-{_tcl_load_lefs(extra_lefs)}
-{_tcl_load_libs(extra_lib_ss, extra_lib_ff)}
+{_tcl_load_lefs(extra_lefs, sc_lib=prof)}
+{_tcl_load_libs(extra_lib_tt, extra_lib_ss, extra_lib_ff, sc_lib=prof, sram2k_lib=sram2k_patched, sram1k_lib=sram1k_patched)}
 read_verilog {synth_v}
 link_design {top}
-{_tcl_common_post_db(sdc_pre, has_clk=has_clk, propagated_clk=False, include_routing_layers=False)}
+{_tcl_common_post_db(sdc_pre, has_clk=has_clk, propagated_clk=False, include_routing_layers=False, sc_lib=prof)}
 
 {fp_cmd}
 
-make_tracks li1  -x_offset 0.23 -x_pitch 0.46 -y_offset 0.17 -y_pitch 0.34
-make_tracks met1 -x_offset 0.17 -x_pitch 0.34 -y_offset 0.17 -y_pitch 0.34
-make_tracks met2 -x_offset 0.23 -x_pitch 0.46 -y_offset 0.23 -y_pitch 0.46
-make_tracks met3 -x_offset 0.34 -x_pitch 0.68 -y_offset 0.34 -y_pitch 0.68
-make_tracks met4 -x_offset 0.46 -x_pitch 0.92 -y_offset 0.46 -y_pitch 0.92
-make_tracks met5 -x_offset 1.70 -x_pitch 3.40 -y_offset 1.70 -y_pitch 3.40
+{_tcl_make_tracks(prof)}
 
 set db [ord::get_db]
 set blk [[$db getChip] getBlock]
 set dbu [expr {{double([$blk getDbUnitsPerMicron])}}]
+set die [$blk getDieArea]
+set die_w [expr {{([$die xMax] - [$die xMin]) / $dbu}}]
+set die_h [expr {{([$die yMax] - [$die yMin]) / $dbu}}]
 set core [$blk getCoreArea]
 set cx0 [expr {{[$core xMin] / $dbu}}]
 set cy0 [expr {{[$core yMin] / $dbu}}]
 set cx1 [expr {{[$core xMax] / $dbu}}]
 set cy1 [expr {{[$core yMax] / $dbu}}]
+puts [format "DIE_UM: %.3f %.3f %.3f" $die_w $die_h [expr {{$die_w * $die_h}}]]
+puts [format "CORE_UM: %.3f %.3f %.3f %.3f" $cx0 $cy0 $cx1 $cy1]
+
+proc pdn_min_dist {{coord_um size_um core_origin_um site_h_um is_y}} {{
+  # PDN stripes (met4/met5): pitch=50.0 (alternating every 25.0um), width=1.60,
+  # measured from core_origin - 0.24 (met1 rail bottom) for Y or core_origin for X.
+  set base [expr {{$is_y ? ($core_origin_um + 11.76) : ($core_origin_um + 12.00)}}]
+  set halo 12.0
+  set edges [list [expr {{$coord_um - $halo}}] [expr {{$coord_um + 1.36}}] [expr {{$coord_um + 4.76}}] [expr {{$coord_um + $size_um - 4.76}}] [expr {{$coord_um + $size_um - 1.36}}] [expr {{$coord_um + $size_um + $halo}}]]
+  if {{$is_y && $site_h_um > 0.0}} {{
+    # Also keep the first/last stdcell met1 power rails flanking the macro halo clear of met5 stripes
+    set r_bot [expr {{ceil(($coord_um - $halo - $core_origin_um) / $site_h_um) * $site_h_um + $core_origin_um}}]
+    set r_top [expr {{floor(($coord_um + $size_um + $halo - $core_origin_um) / $site_h_um) * $site_h_um + $core_origin_um}}]
+    lappend edges [expr {{$r_bot - 0.24}}] [expr {{$r_bot + $site_h_um - 0.24}}] [expr {{$r_top + 0.24}}] [expr {{$r_top - $site_h_um + 0.24}}]
+  }}
+  set best 99.0
+  foreach e $edges {{
+    set rem [expr {{fmod($e - $base, 25.0)}}]
+    if {{$rem < 0.0}} {{ set rem [expr {{$rem + 25.0}}] }}
+    set d [expr {{$rem < (25.0 - $rem) ? $rem : (25.0 - $rem)}}]
+    if {{$d < $best}} {{ set best $d }}
+  }}
+  return $best
+}}
+proc find_pdn_safe_coord {{target_um size_um core_origin_um pitch_um off_um min_um max_um site_h_um is_y}} {{
+  set k0 [expr {{int(round(($target_um - $off_um) / $pitch_um))}}]
+  set max_steps [expr {{int(ceil(18.0 / $pitch_um))}}]
+  set best_c [expr {{$k0 * $pitch_um + $off_um}}]
+  set best_score -1e9
+  for {{set dk [expr {{-$max_steps}}]}} {{$dk <= $max_steps}} {{incr dk}} {{
+    set cand [expr {{($k0 + $dk) * $pitch_um + $off_um}}]
+    if {{$cand < $min_um || ($cand + $size_um) > $max_um}} continue
+    set md [pdn_min_dist $cand $size_um $core_origin_um $site_h_um $is_y]
+    set delta [expr {{abs($cand - $target_um)}}]
+    if {{$md >= 1.8}} {{
+      set score [expr {{1000.0 + $md * 5.0 - $delta * 2.0}}]
+    }} else {{
+      set score [expr {{$md * 100.0 - $delta}}]
+    }}
+    if {{$score > $best_score}} {{
+      set best_score $score
+      set best_c $cand
+    }}
+  }}
+  return $best_c
+}}
+proc cmp_inst {{a b}} {{ return [string compare [$a getName] [$b getName]] }}
+proc place_macro_exact {{m x_um y_um orient dbu}} {{
+  set master [$m getMaster]
+  set mw [expr {{[$master getWidth] / $dbu}}]
+  set mh [expr {{[$master getHeight] / $dbu}}]
+  set px [expr {{int(round($x_um * $dbu))}}]
+  set py [expr {{int(round($y_um * $dbu))}}]
+  $m setOrient $orient
+  $m setLocation $px $py
+  $m setPlacementStatus FIRM
+  puts [format "PLACED_MACRO: %s (%s) at (%.1f, %.1f) orient=%s size (%.1f x %.1f)" [$m getName] [$master getName] [expr {{$px/$dbu}}] [expr {{$py/$dbu}}] $orient $mw $mh]
+}}
 
 set macros {{}}
+set ic_macros {{}}
+set dc_macros {{}}
+set tage_macros {{}}
 foreach inst [$blk getInsts] {{
   if {{[[$inst getMaster] getType] eq "BLOCK"}} {{
     lappend macros $inst
+    set nm [$inst getName]
+    if {{[string match -nocase "*icache*" $nm]}} {{
+      lappend ic_macros $inst
+    }} elseif {{[string match -nocase "*dcache*" $nm]}} {{
+      lappend dc_macros $inst
+    }} else {{
+      lappend tage_macros $inst
+    }}
   }}
 }}
 set n_mac [llength $macros]
 puts "HARD_MACROS_FOUND: $n_mac"
-if {{$n_mac > 0}} {{
+
+set use_plan_c [expr {{{use_plan_c_flag} && $n_mac == 8 && [llength $ic_macros] == 2 && [llength $dc_macros] == 2 && [llength $tage_macros] == 4}}]
+puts "FLOORPLAN_MODE: [expr {{$use_plan_c ? "plan_c" : "auto"}}]"
+
+if {{$use_plan_c}} {{
+  set ic_sorted   [lsort -command cmp_inst $ic_macros]
+  set dc_sorted   [lsort -command cmp_inst $dc_macros]
+  set tage_sorted [lsort -command cmp_inst $tage_macros]
+
+  set mw_2k [expr {{[[[lindex $ic_sorted 0] getMaster] getWidth] / $dbu}}]
+  set mh_2k [expr {{[[[lindex $ic_sorted 0] getMaster] getHeight] / $dbu}}]
+  set mw_1k [expr {{[[[lindex $tage_sorted 0] getMaster] getWidth] / $dbu}}]
+  set mh_1k [expr {{[[[lindex $tage_sorted 0] getMaster] getHeight] / $dbu}}]
+
+  # 1. SW Face-to-Face Vertical I$ Way 0 (MX) & Way 1 (R0)
+  set x_sw  [find_pdn_safe_coord [expr {{$cx0 + 30.0}}] $mw_2k $cx0 {sx_p} {sx_o} [expr {{$cx0 + 18.0}}] [expr {{$cx1 - 18.0}}] 0.0 0]
+  set y_c0  [find_pdn_safe_coord [expr {{$cy0 + 46.0}}] $mh_2k $cy0 {sy_p} {sy_o} [expr {{$cy0 + 24.0}}] [expr {{$cy1 - 24.0}}] {prof.site_h_um} 1]
+  set y_c1  [find_pdn_safe_coord [expr {{$y_c0 + 500.0}}] $mh_2k $cy0 {sy_p} {sy_o} [expr {{$y_c0 + $mh_2k + 65.0}}] [expr {{$cy1 - 24.0}}] {prof.site_h_um} 1]
+  place_macro_exact [lindex $ic_sorted 0] $x_sw $y_c0 MX $dbu
+  place_macro_exact [lindex $ic_sorted 1] $x_sw $y_c1 R0 $dbu
+
+  # 2. SE Face-to-Face Vertical D$ Way 0 (R180) & Way 1 (MY) scaled cleanly to die_w
+  set x_se  [find_pdn_safe_coord [expr {{$cx1 - 30.0 - $mw_2k}}] $mw_2k $cx0 {sx_p} {sx_o} [expr {{$x_sw + $mw_2k + 400.0}}] [expr {{$cx1 - 18.0}}] 0.0 0]
+  place_macro_exact [lindex $dc_sorted 0] $x_se $y_c0 R180 $dbu
+  place_macro_exact [lindex $dc_sorted 1] $x_se $y_c1 MY   $dbu
+
+  # 3. NW Compact 2x2 Mirrored TAGE T1..T4 (MY/R0) scaled cleanly to die_h
+  set x_t0  [find_pdn_safe_coord [expr {{$cx0 + 30.0}}] $mw_1k $cx0 {sx_p} {sx_o} [expr {{$cx0 + 18.0}}] [expr {{$cx1 - 18.0}}] 0.0 0]
+  set x_t1  [find_pdn_safe_coord [expr {{$x_t0 + $mw_1k + 65.0}}] $mw_1k $cx0 {sx_p} {sx_o} [expr {{$x_t0 + $mw_1k + 48.0}}] [expr {{$x_se - 400.0}}] 0.0 0]
+  set y_t_top [find_pdn_safe_coord [expr {{$cy1 - 85.0 - $mh_1k}}] $mh_1k $cy0 {sy_p} {sy_o} [expr {{$y_c1 + $mh_2k + 550.0}}] [expr {{$cy1 - 24.0}}] {prof.site_h_um} 1]
+  set y_t_bot [find_pdn_safe_coord [expr {{$y_t_top - 500.0}}] $mh_1k $cy0 {sy_p} {sy_o} [expr {{$y_c1 + $mh_2k + 300.0}}] [expr {{$y_t_top - $mh_1k - 60.0}}] {prof.site_h_um} 1]
+  place_macro_exact [lindex $tage_sorted 0] $x_t0 $y_t_bot MY $dbu
+  place_macro_exact [lindex $tage_sorted 1] $x_t1 $y_t_bot R0 $dbu
+  place_macro_exact [lindex $tage_sorted 2] $x_t0 $y_t_top MY $dbu
+  place_macro_exact [lindex $tage_sorted 3] $x_t1 $y_t_top R0 $dbu
+
+  # 4. Domain-Aware IO Pin Placement (v1.2: imem on West edge near I$/FTQ!)
+  set imem_pins {{}}; set dmem_pins {{}}; set mmio_pins {{}}; set csr_pins {{}}; set clk_pins {{}}
+  foreach bt [$blk getBTerms] {{
+    set bn [$bt getName]
+    if {{[string match "imem_*" $bn]}} {{
+      lappend imem_pins $bn
+    }} elseif {{[string match "dmem_*" $bn]}} {{
+      lappend dmem_pins $bn
+    }} elseif {{[string match "mmio_*" $bn]}} {{
+      lappend mmio_pins $bn
+    }} elseif {{[string match "irq_*" $bn] || [string match "mtime_*" $bn]}} {{
+      lappend csr_pins $bn
+    }} elseif {{$bn eq "clk_i" || $bn eq "rst_ni"}} {{
+      lappend clk_pins $bn
+    }}
+  }}
+  set imem_hi [expr {{int(min(1050.0, $die_h - 40.0))}}]
+  set dmem_lo [expr {{int(max(1200.0, $die_w - 1150.0))}}]
+  set dmem_hi [expr {{int($die_w - 40.0)}}]
+  set dc_top  [expr {{$y_c1 + $mh_2k}}]
+  set mmio_lo [expr {{int($dc_top + 10.0)}}]
+  set mmio_hi [expr {{int(min($die_h * 0.58, $dc_top + 700.0))}}]
+  set csr_lo  [expr {{int($die_h * 0.62)}}]
+  set csr_hi  [expr {{int($die_h - 100.0)}}]
+  set clk_lo  [expr {{int($die_w * 0.50 - 150.0)}}]
+  set clk_hi  [expr {{int($die_w * 0.50 + 150.0)}}]
+
+  if {{[llength $imem_pins] > 0}} {{ set_io_pin_constraint -pin_names $imem_pins -region "left:40-$imem_hi" }}
+  if {{[llength $dmem_pins] > 0}} {{ set_io_pin_constraint -pin_names $dmem_pins -region "bottom:$dmem_lo-$dmem_hi" }}
+  if {{[llength $mmio_pins] > 0}} {{ set_io_pin_constraint -pin_names $mmio_pins -region "right:$mmio_lo-$mmio_hi" }}
+  if {{[llength $csr_pins]  > 0}} {{ set_io_pin_constraint -pin_names $csr_pins  -region "right:$csr_lo-$csr_hi" }}
+  if {{[llength $clk_pins]  > 0}} {{ set_io_pin_constraint -pin_names $clk_pins  -region "top:$clk_lo-$clk_hi" }}
+}} elseif {{$n_mac > 0}} {{
   set left_y [expr {{$cy0 + 25.0}}]
   set right_y [expr {{$cy0 + 25.0}}]
   set idx 0
-  foreach m $macros {{
+  foreach m [lsort -command cmp_inst $macros] {{
     set master [$m getMaster]
     set mw [expr {{[$master getWidth] / $dbu}}]
     set mh [expr {{[$master getHeight] / $dbu}}]
     if {{$idx % 2 == 0}} {{
-      set px [expr {{int(round(($cx0 + 25.0 - 0.23) / 0.46)) * 460 + 230}}]
-      set py [expr {{int(round(($left_y - 0.15) / 0.68)) * 680 + 150}}]
-      $m setOrient R0
-      $m setLocation $px $py
-      $m setPlacementStatus FIRM
-      set left_y [expr {{$left_y + $mh + 40.0}}]
+      set px_u [find_pdn_safe_coord [expr {{$cx0 + 25.0}}] $mw $cx0 {sx_p} {sx_o} [expr {{$cx0 + 15.0}}] [expr {{$cx1 - 15.0}}] 0.0 0]
+      set py_u [find_pdn_safe_coord $left_y $mh $cy0 {sy_p} {sy_o} [expr {{$cy0 + 15.0}}] [expr {{$cy1 - 15.0}}] {prof.site_h_um} 1]
+      place_macro_exact $m $px_u $py_u R0 $dbu
+      set left_y [expr {{$py_u + $mh + 40.0}}]
     }} else {{
-      set px [expr {{int(round(($cx1 - 25.0 - $mw - 0.23) / 0.46)) * 460 + 230}}]
-      set py [expr {{int(round(($right_y - 0.15) / 0.68)) * 680 + 150}}]
-      $m setOrient MY
-      $m setLocation $px $py
-      $m setPlacementStatus FIRM
-      set right_y [expr {{$right_y + $mh + 40.0}}]
+      set px_u [find_pdn_safe_coord [expr {{$cx1 - 25.0 - $mw}}] $mw $cx0 {sx_p} {sx_o} [expr {{$cx0 + 15.0}}] [expr {{$cx1 - 15.0}}] 0.0 0]
+      set py_u [find_pdn_safe_coord $right_y $mh $cy0 {sy_p} {sy_o} [expr {{$cy0 + 15.0}}] [expr {{$cy1 - 15.0}}] {prof.site_h_um} 1]
+      place_macro_exact $m $px_u $py_u MY $dbu
+      set right_y [expr {{$py_u + $mh + 40.0}}]
     }}
-    puts [format "PLACED_MACRO: %s (%s) at (%.1f, %.1f) size (%.1f x %.1f)" [$m getName] [$master getName] [expr {{$px/$dbu}}] [expr {{$py/$dbu}}] $mw $mh]
     incr idx
   }}
 }}
@@ -2165,8 +3232,8 @@ if {{$n_mac > 0}} {{
 place_pins -hor_layers met3 -ver_layers met2 -random
 
 tapcell -distance 14 -halo_width_x 12.0 -halo_width_y 12.0 \\
-  -tapcell_master sky130_fd_sc_hd__tapvpwrvgnd_1 \\
-  -endcap_master sky130_fd_sc_hd__decap_3
+  -tapcell_master {prof.tapcell_master} \\
+  -endcap_master {prof.endcap_master}
 
 add_global_connection -net VPWR -inst_pattern {{.*}} -pin_pattern {{^VPWR$|^VPB$|^vccd1$}} -power
 add_global_connection -net VGND -inst_pattern {{.*}} -pin_pattern {{^VGND$|^VNB$|^vssd1$}} -ground
@@ -2192,15 +3259,33 @@ write_db {odb_out}
             timeout=900,
         )
         stage_timings["fp_s"] = round(dt, 2)
+        fp_log = proc.stdout + "\n" + proc.stderr
         m_list = re.findall(
-            r"PLACED_MACRO:\s+(\S+)\s+\((\S+)\)\s+at\s+\(([0-9.]+),\s+([0-9.]+)\)\s+size\s+\(([0-9.]+)\s+x\s+([0-9.]+)\)",
+            r"PLACED_MACRO:\s+(\S+)\s+\((\S+)\)\s+at\s+\(([0-9.]+),\s+([0-9.]+)\)\s+orient=(\S+)\s+size\s+\(([0-9.]+)\s+x\s+([0-9.]+)\)",
             proc.stdout,
         )
         macros_placed = [
-            {"name": n, "master": m, "x": float(x), "y": float(y), "w": float(w), "h": float(h)}
-            for n, m, x, y, w, h in m_list
+            {"name": n, "master": m, "x": float(x), "y": float(y), "orient": o, "w": float(w), "h": float(h)}
+            for n, m, x, y, o, w, h in m_list
         ]
         macro_meta_file.write_text(json.dumps(macros_placed, indent=2) + "\n")
+        die_m = re.search(r"DIE_UM:\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)", fp_log)
+        fpm_m = re.search(r"FLOORPLAN_MODE:\s+(\S+)", fp_log)
+        pdn_0042 = len(re.findall(r"PDN-0042", fp_log))
+        pdn_0040 = len(re.findall(r"PDN-0040", fp_log))
+        fp_meta = {
+            "floorplan_mode": fpm_m.group(1) if fpm_m else floorplan,
+            "die_w_um": float(die_m.group(1)) if die_m else None,
+            "die_h_um": float(die_m.group(2)) if die_m else None,
+            "die_area_mm2": round(float(die_m.group(3)) / 1e6, 4) if die_m else None,
+            "pdn_0042_warnings": pdn_0042,
+            "pdn_0040_warnings": pdn_0040,
+        }
+        print(
+            f"  [fp] mode={fp_meta['floorplan_mode']} die={fp_meta['die_w_um']}x{fp_meta['die_h_um']} um "
+            f"({fp_meta['die_area_mm2']} mm2) macros={len(macros_placed)} PDN-0042={pdn_0042} PDN-0040={pdn_0040}",
+            flush=True,
+        )
     elif macro_meta_file.is_file():
         macros_placed = json.loads(macro_meta_file.read_text())
 
@@ -2210,32 +3295,33 @@ write_db {odb_out}
     if idx_from <= 1 <= idx_to:
         odb_in = work / STAGE_ODB["fp"]
         odb_out = work / STAGE_ODB["place"]
+        td_flag = " -timing_driven" if timing_driven else ""
         if incremental_place and odb_out.is_file() and idx_from == 1:
-            # Incremental re-placement directly on existing 02_placed.odb
             odb_in = odb_out
-            gp_cmd = "global_placement -incremental -density $gp_dens -pad_left 1 -pad_right 1"
+            gp_cmd = f"global_placement -incremental{td_flag} -density $gp_dens -pad_left 1 -pad_right 1"
         elif incremental_place:
             gp_cmd = (
-                "global_placement -density $gp_dens -pad_left 1 -pad_right 1\n"
-                "global_placement -incremental -density $gp_dens -pad_left 1 -pad_right 1"
+                f"global_placement{td_flag} -density $gp_dens -pad_left 1 -pad_right 1\n"
+                f"global_placement -incremental{td_flag} -density $gp_dens -pad_left 1 -pad_right 1"
             )
         else:
-            gp_cmd = "global_placement -density $gp_dens -pad_left 1 -pad_right 1"
+            gp_cmd = f"global_placement{td_flag} -density $gp_dens -pad_left 1 -pad_right 1"
         if not odb_in.is_file():
             raise FileNotFoundError(f"Missing prerequisite checkpoint: {odb_in}")
 
+        site_w_dbu = prof.site_w_um * 1000.0
         tcl = work / "02_stage_place.tcl"
         tcl.write_text(f"""
-{_tcl_load_libs(extra_lib_ss, extra_lib_ff)}
+{_tcl_load_libs(extra_lib_tt, extra_lib_ss, extra_lib_ff, sc_lib=prof, sram2k_lib=sram2k_patched, sram1k_lib=sram1k_patched)}
 read_db {odb_in}
-{_tcl_common_post_db(sdc_pre, has_clk=has_clk, propagated_clk=False)}
+{_tcl_common_post_db(sdc_pre, has_clk=has_clk, propagated_clk=False, sc_lib=prof)}
 
 set db [ord::get_db]
 set blk [[$db getChip] getBlock]
 set n_mac 0
 set std_area_pad 0.0
 set fixed_area 0.0
-set site_w 460.0
+set site_w {site_w_dbu:.1f}
 foreach inst [$blk getInsts] {{
   set m [$inst getMaster]
   set iw [expr {{double([$m getWidth])}}]
@@ -2255,25 +3341,34 @@ set avail_area [expr {{max(1.0, $core_area - $fixed_area)}}]
 set eff_util [expr {{$std_area_pad / $avail_area}}]
 set base_dens [expr {{$n_mac > 0 ? 0.58 : 0.65}}]
 set gp_dens [expr {{max($base_dens, min(0.92, $eff_util + 0.08))}}]
-puts [format "AUTO_GP_DENSITY: eff_util=%.3f -> gp_dens=%.3f (macros=%d)" $eff_util $gp_dens $n_mac]
+puts [format "AUTO_GP_DENSITY: eff_util=%.3f -> gp_dens=%.3f (macros=%d, site_w=%.0f)" $eff_util $gp_dens $n_mac $site_w]
 {gp_cmd}
+detailed_placement
 estimate_parasitics -placement
+{_tcl_report_3corner_block("POST_PLACE", period_ns)}
 repair_design -max_wire_length 4000
-catch {{ repair_tie_fanout -separation 0 sky130_fd_sc_hd__conb_1/HI }}
-catch {{ repair_tie_fanout -separation 0 sky130_fd_sc_hd__conb_1/LO }}
+catch {{ repair_tie_fanout -separation 0 {prof.conb_cell}/HI }}
+catch {{ repair_tie_fanout -separation 0 {prof.conb_cell}/LO }}
 detailed_placement
 check_placement -verbose
+estimate_parasitics -placement
+{_tcl_report_3corner_block("POST_REPAIR", period_ns)}
 
 write_db {odb_out}
 puts "PLACE_SS_WNS: [sta::worst_slack -corner ss -max]"
 """)
-        _, dt = run_cmd(
+        proc, dt = run_cmd(
             [str(OPENROAD), "-threads", str(threads), "-no_init", "-exit", str(tcl)],
             work,
             work / "02_stage_place.log",
             timeout=1800,
         )
         stage_timings["place_s"] = round(dt, 2)
+        place_meta = {
+            "timing_driven": timing_driven,
+            "post_place": _parse_3corner_tag(proc.stdout, "POST_PLACE"),
+            "post_repair": _parse_3corner_tag(proc.stdout, "POST_REPAIR"),
+        }
 
     # ------------------------------------------------------------------
     # Stage 3: cts -> 03_cts.odb
@@ -2284,9 +3379,10 @@ puts "PLACE_SS_WNS: [sta::worst_slack -corner ss -max]"
         if not odb_in.is_file():
             raise FileNotFoundError(f"Missing prerequisite checkpoint: {odb_in}")
 
-        cts_block = """
-clock_tree_synthesis -root_buf sky130_fd_sc_hd__clkbuf_16 \\
-  -buf_list {sky130_fd_sc_hd__clkbuf_4 sky130_fd_sc_hd__clkbuf_8 sky130_fd_sc_hd__clkbuf_16} \\
+        clk_bufs_tcl = " ".join(prof.clk_buf_list)
+        cts_block = f"""
+clock_tree_synthesis -root_buf {prof.clk_root_buf} \\
+  -buf_list {{{clk_bufs_tcl}}} \\
   -sink_clustering_enable -sink_clustering_size 25 -sink_clustering_max_diameter 60
 set_propagated_clock [all_clocks]
 estimate_parasitics -placement
@@ -2302,25 +3398,28 @@ repair_timing -setup -slack_margin 0.10 -max_buffer_percent 15
 
         tcl = work / "03_stage_cts.tcl"
         tcl.write_text(f"""
-{_tcl_load_libs(extra_lib_ss, extra_lib_ff)}
+{_tcl_load_libs(extra_lib_tt, extra_lib_ss, extra_lib_ff, sc_lib=prof, sram2k_lib=sram2k_patched, sram1k_lib=sram1k_patched)}
 read_db {odb_in}
-{_tcl_common_post_db(sdc_pre, has_clk=has_clk, propagated_clk=False)}
+{_tcl_common_post_db(sdc_pre, has_clk=has_clk, propagated_clk=False, sc_lib=prof)}
 
 {cts_block}
 detailed_placement
 check_placement -verbose
+estimate_parasitics -placement
+{_tcl_report_3corner_block("POST_CTS", period_ns)}
 
 write_db {odb_out}
 puts "CTS_SS_WNS: [sta::worst_slack -corner ss -max]"
 puts "CTS_FF_HOLD_WNS: [sta::worst_slack -corner ff -min]"
 """)
-        _, dt = run_cmd(
+        proc, dt = run_cmd(
             [str(OPENROAD), "-threads", str(threads), "-no_init", "-exit", str(tcl)],
             work,
             work / "03_stage_cts.log",
             timeout=1800,
         )
         stage_timings["cts_s"] = round(dt, 2)
+        cts_meta = _parse_3corner_tag(proc.stdout, "POST_CTS")
 
     # ------------------------------------------------------------------
     # Stage 4: grt -> 04_grt.odb
@@ -2331,45 +3430,61 @@ puts "CTS_FF_HOLD_WNS: [sta::worst_slack -corner ff -min]"
         if not odb_in.is_file():
             raise FileNotFoundError(f"Missing prerequisite checkpoint: {odb_in}")
 
+        fillers_tcl = " ".join(prof.filler_cells)
         tcl = work / "04_stage_grt.tcl"
         tcl.write_text(f"""
-{_tcl_load_libs(extra_lib_ss, extra_lib_ff)}
+{_tcl_load_libs(extra_lib_tt, extra_lib_ss, extra_lib_ff, sc_lib=prof, sram2k_lib=sram2k_patched, sram1k_lib=sram1k_patched)}
 read_db {odb_in}
-{_tcl_common_post_db(sdc_post, has_clk=has_clk, propagated_clk=True)}
+{_tcl_common_post_db(sdc_post, has_clk=has_clk, propagated_clk=True, sc_lib=prof)}
 
-filler_placement {{sky130_fd_sc_hd__decap_12 sky130_fd_sc_hd__decap_8 sky130_fd_sc_hd__decap_6 sky130_fd_sc_hd__decap_4 sky130_fd_sc_hd__decap_3 sky130_fd_sc_hd__fill_8 sky130_fd_sc_hd__fill_4 sky130_fd_sc_hd__fill_2 sky130_fd_sc_hd__fill_1}}
+filler_placement {{{fillers_tcl}}}
 add_global_connection -net VPWR -inst_pattern {{.*}} -pin_pattern {{^VPWR$|^VPB$|^vccd1$}} -power
 add_global_connection -net VGND -inst_pattern {{.*}} -pin_pattern {{^VGND$|^VNB$|^vssd1$}} -ground
 
 global_route -congestion_iterations 60 -allow_congestion
 estimate_parasitics -global_routing
+{_tcl_report_3corner_block("POST_GRT", period_ns)}
 
 write_db {odb_out}
 puts "GRT_SS_WNS: [sta::worst_slack -corner ss -max]"
 puts "GRT_FF_HOLD_WNS: [sta::worst_slack -corner ff -min]"
 """)
-        _, dt = run_cmd(
+        proc, dt = run_cmd(
             [str(OPENROAD), "-threads", str(threads), "-no_init", "-exit", str(tcl)],
             work,
             work / "04_stage_grt.log",
             timeout=1800,
         )
         stage_timings["grt_s"] = round(dt, 2)
+        grt_meta = _parse_3corner_tag(proc.stdout, "POST_GRT")
 
     # ------------------------------------------------------------------
     # Stage 5: drt -> 05_drt.odb + Hardened Macro Export + optional signoff
     # ------------------------------------------------------------------
     metrics: dict[str, Any] = {
         "target": top,
+        "sc_lib": prof.name,
+        "sc_lib_name": prof.lib_name,
+        "floorplan": floorplan,
         "from_stage": from_stage,
         "to_stage": to_stage,
         "incremental_place": incremental_place,
+        "timing_driven": timing_driven,
         "threads": threads,
         "has_clock": has_clk,
         "stage_timings_s": stage_timings,
+        "macros_placed": macros_placed,
         "checkpoints": {st: str((work / STAGE_ODB[st]).relative_to(REPO)) for st in STAGES if (work / STAGE_ODB[st]).is_file()},
         "checkpoints_exist": {st: (work / STAGE_ODB[st]).is_file() for st in STAGES},
     }
+    if fp_meta:
+        metrics["fp"] = fp_meta
+    if place_meta:
+        metrics["place"] = place_meta
+    if cts_meta:
+        metrics["cts"] = cts_meta
+    if grt_meta:
+        metrics["grt"] = grt_meta
 
     if idx_from <= 4 <= idx_to:
         odb_in = work / STAGE_ODB["grt"]
@@ -2385,6 +3500,7 @@ puts "GRT_FF_HOLD_WNS: [sta::worst_slack -corner ff -min]"
         macro_lef = work / f"{top}.lef"
         macro_lib = work / f"{top}_ss.lib"
         extracted_arcs = work / f"{top}_timing_arcs.tsv"
+        pg_rm_tcl = " ".join(prof.pg_remove_cells)
 
         rcx_rule = RCX_MAX if RCX_MAX.is_file() else RCX_NOM
         rcx_block = f"""
@@ -2405,9 +3521,9 @@ puts "POST_DRT_PARASITICS: placement_wire_rc"
 
         tcl = work / "05_stage_drt.tcl"
         tcl.write_text(f"""
-{_tcl_load_libs(extra_lib_ss, extra_lib_ff)}
+{_tcl_load_libs(extra_lib_tt, extra_lib_ss, extra_lib_ff, sc_lib=prof, sram2k_lib=sram2k_patched, sram1k_lib=sram1k_patched)}
 read_db {odb_in}
-{_tcl_common_post_db(sdc_post, has_clk=has_clk, propagated_clk=True)}
+{_tcl_common_post_db(sdc_post, has_clk=has_clk, propagated_clk=True, sc_lib=prof)}
 
 detailed_route -output_drc {drc_rpt} -bottom_routing_layer met1 -top_routing_layer met5 -droute_end_iter 15 -verbose 1
 
@@ -2416,7 +3532,7 @@ detailed_route -output_drc {drc_rpt} -bottom_routing_layer met1 -top_routing_lay
 write_db {odb_out}
 write_def {routed_def}
 write_verilog {routed_v}
-write_verilog -include_pwr_gnd -remove_cells {{sky130_fd_sc_hd__fill_1 sky130_fd_sc_hd__fill_2 sky130_fd_sc_hd__fill_4 sky130_fd_sc_hd__fill_8 sky130_fd_sc_hd__tapvpwrvgnd_1}} {routed_pg_v}
+write_verilog -include_pwr_gnd -remove_cells {{{pg_rm_tcl}}} {routed_pg_v}
 write_abstract_lef {macro_lef}
 
 # Now run post-route OpenRCX parasitic extraction + STA + Liberty timing model export
@@ -2519,6 +3635,7 @@ set die [$blk getDieArea]
 set die_w [expr {{([$die xMax] - [$die xMin]) / $dbu}}]
 set die_h [expr {{([$die yMax] - [$die yMin]) / $dbu}}]
 puts [format "DIE_UM: %.3f %.3f %.3f" $die_w $die_h [expr {{$die_w * $die_h}}]]
+{_tcl_report_3corner_block("POST_DRT", period_ns)}
 puts "SS_WNS: [sta::worst_slack -corner ss -max]"
 puts "SS_TNS: [sta::total_negative_slack -corner ss -max]"
 puts "FF_HOLD_WNS: [sta::worst_slack -corner ff -min]"
@@ -2555,7 +3672,7 @@ report_checks -corner ss -path_delay max -digits 4
             lib_gen_info = generate_liberty_from_extracted(top, extracted_arcs, macro_lib, die_area_um2, has_clk)
             lib_gen_info["method"] = "opensta_extracted_nldm_liberty_fallback"
 
-        macro_val = validate_exported_macro(top, work, macro_lef, macro_lib)
+        macro_val = validate_exported_macro(top, work, macro_lef, macro_lib, sc_lib=prof)
 
         metrics.update({
             "die_w_um": die_w,
@@ -2564,6 +3681,7 @@ report_checks -corner ss -path_delay max -digits 4
             "die_area_mm2": round(die_area_um2 / 1e6, 6),
             "design_area_um2": float(util_m.group(1)) if util_m else None,
             "utilization_pct": float(util_m.group(2)) if util_m else None,
+            "post_drt": _parse_3corner_tag(log, "POST_DRT"),
             "post_drt_ss_wns_ns": ss_wns,
             "post_drt_ss_tns_ns": ss_tns,
             "post_drt_ss_fmax_mhz": round(1000.0 / ss_eff, 1) if (ss_eff and ss_eff > 0.1) else None,
@@ -2582,11 +3700,11 @@ report_checks -corner ss -path_delay max -digits 4
 
         if signoff:
             metrics["signoff"] = run_magic_drc_lvs(
-                top, work, routed_def, routed_pg_v, extra_lefs=extra_lefs, extra_spices=extra_spices
+                top, work, routed_def, routed_pg_v, extra_lefs=extra_lefs, extra_spices=extra_spices, sc_lib=prof
             )
 
-        png_out = REPO / "results/plots" / f"sky130_inc_{top}_layout.png"
-        render_layout_png(top, metrics, routed_def, png_out, extra_lefs=extra_lefs)
+        png_out = REPO / "results/plots" / f"sky130_inc_{top}_{prof.name}_layout.png"
+        render_layout_png(top, metrics, routed_def, png_out, extra_lefs=extra_lefs, sc_lib=prof)
         metrics["layout_png"] = png_out.relative_to(REPO).as_posix()
 
     metrics["total_pnr_wall_s"] = round(sum(stage_timings.values()), 2)
@@ -2609,19 +3727,36 @@ def _resolve_extra_paths(vals: list[str] | None) -> list[Path]:
     return out
 
 
+def _parse_die_arg(die_str: str) -> tuple[float, float, float, float] | None:
+    s = die_str.strip()
+    if not s:
+        return None
+    if "x" in s.lower():
+        w, h = [float(v) for v in s.lower().split("x")]
+        return (0.0, 0.0, w, h)
+    parts = [float(v) for v in re.split(r"[\s,]+", s) if v]
+    if len(parts) == 2:
+        return (0.0, 0.0, parts[0], parts[1])
+    if len(parts) == 4:
+        return (parts[0], parts[1], parts[2], parts[3])
+    raise ValueError(f"Invalid --die/--die-area value '{die_str}'; expected WxH or 'x0 y0 x1 y1'")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="CoreKernel-O2 SKY130A Incremental Bottom-Up Synthesis & 5-Stage Checkpointed P&R Flow"
     )
     ap.add_argument("--mode", choices=["synth", "pnr", "bench"], default="synth")
     ap.add_argument("--target", type=str, default="core_cpu_asic_top")
+    ap.add_argument("--sc-lib", choices=["hd", "hs"], default="hd", help="Standard-cell library: hd (9-track) or hs (12-track high-speed)")
     ap.add_argument("--period-ns", type=float, default=10.0)
     ap.add_argument("--bpu-profile", type=int, default=1)
     ap.add_argument("--jobs", "-j", type=int, default=4, help="Parallel Yosys worker count")
+    ap.add_argument("--abc-script", type=str, default=ABC_SCRIPT_DEFAULT, help="Override ABC synthesis script")
     ap.add_argument("--invalidate", action="append", default=[], help="Module name(s) to force re-synthesis (repeatable or comma-separated)")
     ap.add_argument("--no-cache", action="store_true", help="Ignore existing cache hits (still populates cache)")
     ap.add_argument("--cache-dir", type=str, default="pnr/cache")
-    ap.add_argument("--work-dir", type=str, default="pnr/work_inc")
+    ap.add_argument("--work-dir", "--work", dest="work_dir", type=str, default="pnr/work_inc")
 
     # Custom standard-cell plugin hooks
     ap.add_argument("--extra-lib-tt", action="append", default=[], help="Custom TT Liberty .lib file(s)")
@@ -2633,17 +3768,20 @@ def main() -> int:
     ap.add_argument("--extra-dff-modules", type=str, default="", help="Comma-separated module names (or 'all') to prefer custom DFFs via dfflibmap")
 
     # Part 2: 5-stage checkpointed P&R flags
+    ap.add_argument("--floorplan", choices=["plan_c", "auto"], default="plan_c", help="8-macro floorplan strategy (default: plan_c)")
     ap.add_argument("--from-stage", choices=STAGES, default="fp")
     ap.add_argument("--to-stage", choices=STAGES, default="drt")
     ap.add_argument("--incremental-place", action="store_true", help="Use global_placement -incremental")
+    ap.add_argument("--no-timing-driven", action="store_true", help="Disable -timing_driven in global_placement")
     ap.add_argument("--util", type=float, default=45.0)
-    ap.add_argument("--die", type=str, default="", help="Optional explicit die WxH in um, e.g. 2600x2200")
+    ap.add_argument("--die", "--die-area", dest="die", type=str, default="", help="Optional explicit die WxH or 'x0 y0 x1 y1' in um")
     ap.add_argument("--threads", type=int, default=4, help="OpenROAD worker threads")
     ap.add_argument("--signoff", action="store_true", help="Run Magic drc(full) + GDSII + Netgen LVS after drt")
     ap.add_argument("--skip-sta", action="store_true", help="Skip 3-corner post-synth OpenSTA")
     ap.add_argument("--out-json", type=str, default="", help="Optional output JSON path")
     args = ap.parse_args()
 
+    sc_prof = get_sc_profile(args.sc_lib)
     top, rtl_files, params = resolve_target(args.target, args.bpu_profile)
     cache_dir = (REPO / args.cache_dir).resolve()
     work_root = (REPO / args.work_dir).resolve()
@@ -2664,9 +3802,10 @@ def main() -> int:
             if t:
                 invalidate.add(t)
 
+    pdk_desc = f"sky130A ({sc_prof.lib_name} + sky130_sram_macros)"
     print(
         f"=== CoreKernel-O2 Incremental ASIC Flow: mode={args.mode} target={top} "
-        f"T={args.period_ns}ns jobs={args.jobs} ===",
+        f"sc_lib={sc_prof.name} ({sc_prof.lib_name}) T={args.period_ns}ns jobs={args.jobs} ===",
         flush=True,
     )
 
@@ -2683,16 +3822,20 @@ def main() -> int:
             no_cache=args.no_cache,
             extra_lib_ss=extra_lib_ss,
             extra_maps=extra_maps,
+            abc_script=args.abc_script,
             extra_dff_modules=extra_dff_modules,
+            sc_lib=sc_prof,
         )
         summary: dict[str, Any] = {
             "mode": "synth",
             "target": top,
+            "sc_lib": sc_prof.name,
+            "sc_lib_name": sc_prof.lib_name,
             "params": params,
             "target_period_ns": args.period_ns,
             "jobs": args.jobs,
             "invalidated": sorted(invalidate),
-            "pdk": "sky130A (sky130_fd_sc_hd + sky130_sram_macros)",
+            "pdk": pdk_desc,
             "synthesis": synth_info,
         }
         if not args.skip_sta:
@@ -2705,9 +3848,10 @@ def main() -> int:
                 extra_lib_tt=extra_lib_tt,
                 extra_lib_ss=extra_lib_ss,
                 extra_lib_ff=extra_lib_ff,
+                sc_lib=sc_prof,
             )
 
-        out_json = Path(args.out_json) if args.out_json else (REPO / "results/catalog" / f"inc_synth_{top}.json")
+        out_json = Path(args.out_json) if args.out_json else (work / f"inc_synth_{top}_{sc_prof.name}.json")
         if not out_json.is_absolute():
             out_json = (REPO / out_json).resolve()
         out_json.parent.mkdir(parents=True, exist_ok=True)
@@ -2731,7 +3875,9 @@ def main() -> int:
             no_cache=True,
             extra_lib_ss=extra_lib_ss,
             extra_maps=extra_maps,
+            abc_script=args.abc_script,
             extra_dff_modules=extra_dff_modules,
+            sc_lib=sc_prof,
         )
         sta_3corner = run_synth_sta_3corner(
             top=top,
@@ -2742,6 +3888,7 @@ def main() -> int:
             extra_lib_tt=extra_lib_tt,
             extra_lib_ss=extra_lib_ss,
             extra_lib_ff=extra_lib_ff,
+            sc_lib=sc_prof,
         )
 
         warm_mods = sorted(invalidate) if invalidate else ["core_alu", "core_mdu"]
@@ -2760,6 +3907,9 @@ def main() -> int:
                 no_cache=False,
                 extra_lib_ss=extra_lib_ss,
                 extra_maps=extra_maps,
+                abc_script=args.abc_script,
+                extra_dff_modules=extra_dff_modules,
+                sc_lib=sc_prof,
             )
             warm_runs[wm] = {
                 "cache_hits": winfo["cache_hits"],
@@ -2774,10 +3924,12 @@ def main() -> int:
         bench_summary = {
             "mode": "bench",
             "target": top,
+            "sc_lib": sc_prof.name,
+            "sc_lib_name": sc_prof.lib_name,
             "params": params,
             "target_period_ns": args.period_ns,
             "jobs": args.jobs,
-            "pdk": "sky130A (sky130_fd_sc_hd + sky130_sram_macros)",
+            "pdk": pdk_desc,
             "flat_baseline_reference": {
                 "flat_synth_wall_s": flat_baseline_s,
                 "flat_ss_wns_ns": -21.8738,
@@ -2806,7 +3958,7 @@ def main() -> int:
                 },
             },
         }
-        out_json = Path(args.out_json) if args.out_json else (REPO / "results/catalog/inc_synth_benchmark.json")
+        out_json = Path(args.out_json) if args.out_json else (work / f"inc_synth_benchmark_{sc_prof.name}.json")
         if not out_json.is_absolute():
             out_json = (REPO / out_json).resolve()
         out_json.parent.mkdir(parents=True, exist_ok=True)
@@ -2818,7 +3970,8 @@ def main() -> int:
     # mode == "pnr"
     hier_v = work / f"{top}_hier_synth.v"
     synth_info: dict[str, Any] | None = None
-    if args.from_stage == "fp" or not hier_v.is_file():
+    synth_json_path = work / f"inc_synth_{top}_{sc_prof.name}.json"
+    if not hier_v.is_file() or (args.from_stage == "fp" and not synth_json_path.is_file()):
         hier_v, synth_info = run_incremental_synth(
             top=top,
             rtl_files=rtl_files,
@@ -2831,13 +3984,15 @@ def main() -> int:
             no_cache=args.no_cache,
             extra_lib_ss=extra_lib_ss,
             extra_maps=extra_maps,
+            abc_script=args.abc_script,
             extra_dff_modules=extra_dff_modules,
+            sc_lib=sc_prof,
         )
+    elif synth_json_path.is_file():
+        prev_sum = json.loads(synth_json_path.read_text())
+        synth_info = prev_sum.get("synthesis")
 
-    die_area = None
-    if args.die:
-        w, h = [float(v) for v in args.die.lower().split("x")]
-        die_area = (0.0, 0.0, w, h)
+    die_area = _parse_die_arg(args.die)
 
     pnr_info = run_checkpointed_pnr(
         top=top,
@@ -2852,20 +4007,28 @@ def main() -> int:
         threads=args.threads,
         signoff=args.signoff,
         extra_lefs=extra_lefs,
+        extra_lib_tt=extra_lib_tt,
         extra_lib_ss=extra_lib_ss,
         extra_lib_ff=extra_lib_ff,
         extra_spices=extra_spices,
+        sc_lib=sc_prof,
+        floorplan=args.floorplan,
+        timing_driven=not args.no_timing_driven,
+        synth_info=synth_info,
     )
 
     summary = {
         "mode": "pnr",
         "target": top,
+        "sc_lib": sc_prof.name,
+        "sc_lib_name": sc_prof.lib_name,
+        "floorplan": args.floorplan,
         "target_period_ns": args.period_ns,
-        "pdk": "sky130A (sky130_fd_sc_hd + sky130_sram_macros)",
+        "pdk": pdk_desc,
         "synthesis": synth_info,
         "pnr": pnr_info,
     }
-    out_json = Path(args.out_json) if args.out_json else (REPO / "results/catalog" / f"inc_pnr_{top}.json")
+    out_json = Path(args.out_json) if args.out_json else (work / f"inc_pnr_{top}_{sc_prof.name}.json")
     if not out_json.is_absolute():
         out_json = (REPO / out_json).resolve()
     out_json.parent.mkdir(parents=True, exist_ok=True)
