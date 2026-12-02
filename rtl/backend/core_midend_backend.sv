@@ -709,7 +709,11 @@ module core_midend_backend #(
     cdb_wb[1] = '0;
 
     if (mdu_wb.valid) begin
-      cdb_wb[1] = mdu_wb;
+      cdb_wb[1].valid   = mdu_wb.valid;
+      cdb_wb[1].rob_idx = mdu_wb.rob_idx;
+      cdb_wb[1].rd_en   = mdu_wb.rd_en;
+      cdb_wb[1].pd      = mdu_wb.pd;
+      cdb_wb[1].data    = mdu_wb.data;
     end else if (ex1_uop_q.valid && !ex1_killed && (ex1_uop_q.fu_cat != FU_MDU)) begin
       cdb_wb[1].valid   = 1'b1;
       cdb_wb[1].rob_idx = ex1_uop_q.rob_idx;
@@ -720,9 +724,7 @@ module core_midend_backend #(
         cdb_wb[1].data = alu1_res;
       end else if (ex1_uop_q.fu_cat == FU_CSR) begin
         if (csr_illegal) begin
-          cdb_wb[1].rd_en     = 1'b0;
-          cdb_wb[1].exc_valid = 1'b1;
-          cdb_wb[1].exc_code  = EXC_ILLEGAL_INSN;
+          cdb_wb[1].rd_en = 1'b0;
         end else begin
           cdb_wb[1].data = csr_rdata;
           // Flush pipeline after any CSR write so satp/mstatus/sstatus take immediate effect
@@ -733,6 +735,43 @@ module core_midend_backend #(
         end
       end else if (ex1_uop_q.fu_cat == FU_SYS) begin
         cdb_wb[1].rd_en = 1'b0;
+        case (ex1_uop_q.sub_op)
+          4'd4: begin // MRET
+            if (!mret_illegal) begin
+              sys_exec_v  = 1'b1;
+              sys_do_mret = 1'b1;
+            end
+          end
+          4'd5: begin // SRET
+            if (!sret_illegal) begin
+              sys_exec_v  = 1'b1;
+              sys_do_sret = 1'b1;
+            end
+          end
+          4'd9: begin // FENCE.I
+            sys_exec_v    = 1'b1;
+            sys_do_fencei = 1'b1;
+          end
+          4'd10: begin // SFENCE.VMA
+            if (!sfence_illegal) begin
+              sys_exec_v    = 1'b1;
+              sys_do_sfence = 1'b1;
+            end
+          end
+          default: begin end
+        endcase
+      end
+    end
+
+    // Decouple CDB1 exc_valid/exc_code from mdu_wb.valid (mdu_wb never raises exceptions, and
+    // ROB-head serialized CSR/SYS can never coincide with mdu_wb.valid -> severs u_mdu -> u_rob!)
+    if (ex1_uop_q.valid && !ex1_killed) begin
+      if (ex1_uop_q.fu_cat == FU_CSR) begin
+        if (csr_illegal) begin
+          cdb_wb[1].exc_valid = 1'b1;
+          cdb_wb[1].exc_code  = EXC_ILLEGAL_INSN;
+        end
+      end else if (ex1_uop_q.fu_cat == FU_SYS) begin
         case (ex1_uop_q.sub_op)
           4'd2: begin // ECALL
             cdb_wb[1].exc_valid = 1'b1;
@@ -747,18 +786,12 @@ module core_midend_backend #(
             if (mret_illegal) begin
               cdb_wb[1].exc_valid = 1'b1;
               cdb_wb[1].exc_code  = EXC_ILLEGAL_INSN;
-            end else begin
-              sys_exec_v  = 1'b1;
-              sys_do_mret = 1'b1;
             end
           end
           4'd5: begin // SRET
             if (sret_illegal) begin
               cdb_wb[1].exc_valid = 1'b1;
               cdb_wb[1].exc_code  = EXC_ILLEGAL_INSN;
-            end else begin
-              sys_exec_v  = 1'b1;
-              sys_do_sret = 1'b1;
             end
           end
           4'd6: begin // WFI
@@ -767,19 +800,10 @@ module core_midend_backend #(
               cdb_wb[1].exc_code  = EXC_ILLEGAL_INSN;
             end
           end
-          4'd8: begin // FENCE (already serialized with sq_empty_i)
-          end
-          4'd9: begin // FENCE.I
-            sys_exec_v    = 1'b1;
-            sys_do_fencei = 1'b1;
-          end
           4'd10: begin // SFENCE.VMA
             if (sfence_illegal) begin
               cdb_wb[1].exc_valid = 1'b1;
               cdb_wb[1].exc_code  = EXC_ILLEGAL_INSN;
-            end else begin
-              sys_exec_v    = 1'b1;
-              sys_do_sfence = 1'b1;
             end
           end
           default: begin end
@@ -787,6 +811,15 @@ module core_midend_backend #(
       end
     end
   end
+
+`ifndef SYNTHESIS
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (rst_ni && mdu_wb.valid && ex1_uop_q.valid && !ex1_killed &&
+        ((ex1_uop_q.fu_cat == FU_CSR) || (ex1_uop_q.fu_cat == FU_SYS))) begin
+      $fatal(1, "core_midend_backend: mdu_wb.valid overlapped serialized CSR/SYS in EX1!");
+    end
+  end
+`endif
 
   // CDB 2 from MemBlock
   assign cdb_wb[2] = mem_wb_i;

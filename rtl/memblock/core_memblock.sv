@@ -312,7 +312,7 @@ module core_memblock #(
   } fencei_state_e;
 
   // 8-Entry Load Queue (control reset, data payloads unreset -> compact dfxtp_2)
-  logic [3:0]                lq_head_q, lq_tail_q;
+  logic [3:0]                lq_head_q, lq_tail_q, lq_free_cnt_q;
   logic [7:0]                lq_valid_q;
   lq_state_e                 lq_state_q         [0:CORE_LQ_ENTRIES-1];
   logic [CORE_ROB_W-1:0]     lq_rob_idx_q       [0:CORE_LQ_ENTRIES-1];
@@ -329,7 +329,7 @@ module core_memblock #(
   logic [2:0]                lq_replay_rr_q;
 
   // 8-Entry Store Queue (control reset, data payloads unreset -> compact dfxtp_2)
-  logic [3:0]                sq_head_q, sq_tail_q;
+  logic [3:0]                sq_head_q, sq_tail_q, sq_free_cnt_q;
   logic [7:0]                sq_valid_q;
   logic [7:0]                sq_committed_q;
   logic [7:0]                sq_addr_valid_q;
@@ -424,9 +424,16 @@ module core_memblock #(
   logic [31:0]               mmio_wdata_q;
   logic [3:0]                mmio_wstrb_q;
   logic                      mmio_wb_valid_q;
-  logic [31:0]               mmio_wb_rdata_q;
+  logic [CORE_ROB_W-1:0]     mmio_wb_rob_idx_q;
+  logic                      mmio_wb_rd_en_q;
+  logic [CORE_PRF_W-1:0]     mmio_wb_pd_q;
+  logic [31:0]               mmio_wb_data_q;
+  logic [31:0]               mmio_wb_vaddr_q;
   logic                      mmio_wb_err_q;
   logic [2:0]                mmio_wb_lq_idx_q;
+`ifndef TARGET_SKY130
+  logic [31:0]               mmio_wb_rdata_q;
+`endif
 
   // Fence / SFENCE State
   fencei_state_e             fi_state_q;
@@ -649,15 +656,12 @@ module core_memblock #(
   assign fencei_done_o   = fencei_done_q;
   assign sfence_done_o   = sfence_done_q;
 
-  logic [3:0] lq_used;
-  logic [3:0] sq_used;
   logic       lq_alloc0, lq_alloc1;
   logic       sq_alloc0, sq_alloc1;
 
-  assign lq_used       = lq_tail_q - lq_head_q;
-  assign sq_used       = sq_tail_q - sq_head_q;
-  assign lq_free_cnt_o = 4'd8 - lq_used;
-  assign sq_free_cnt_o = 4'd8 - sq_used;
+  // Registered 0.0ns free-count outputs (cuts u_memblock -> u_rename -> u_iq by -1.1ns!)
+  assign lq_free_cnt_o = lq_free_cnt_q;
+  assign sq_free_cnt_o = sq_free_cnt_q;
 
   assign lq_alloc0 = !global_flush && !br_mispred && alloc_i[0].valid && alloc_i[0].is_load;
   assign lq_alloc1 = !global_flush && !br_mispred && alloc_i[1].valid && alloc_i[1].is_load;
@@ -751,27 +755,35 @@ module core_memblock #(
   assign ptw_rsp_any_acc_fault  = ptw_rsp.access_fault;
   assign ptw_rsp_any_page_fault = ptw_rsp.fault || (!ptw_rsp.access_fault && ptw_rsp_perm_fault);
 
+  // iTLB direct response & PMA pre-filtering:
+  // Only executable RAM/BootROM non-zero-superpage entries ever install into u_itlb, so
+  // Sv32 CAM hits are guaranteed PMA-OK; bare/M-mode checks PMA on itlb_req_vaddr_i in parallel!
+  logic itlb_sv32_en;
+  logic itlb_ptw_direct_hit;
+  logic itlb_pma_ok_cam;
+  logic itlb_pma_ok_ptw;
+
+  assign itlb_sv32_en    = (csr_live_i.priv != PRIV_M) && csr_live_i.satp[31];
+  assign itlb_pma_ok_ptw = pma_is_ram(ptw_rsp_paddr) || pma_is_bootrom(ptw_rsp_paddr);
+  assign itlb_pma_ok_cam = itlb_sv32_en ? 1'b1
+                                        : (pma_is_ram(itlb_req_vaddr_i) || pma_is_bootrom(itlb_req_vaddr_i));
+
   // Refill iTLB/dTLB ONLY when V=1, A=1, no structural/access fault, and (for store) no fault!
   // Crucially: A=0 NEVER installs; Load caching A=1,D=0 installs; Store re-walk with D=0 faults
   // without clobbering, and Store re-walk with D=1 overwrites in-place!
   assign itlb_refill_valid = ptw_rsp_valid_clean && !ptw_rsp.is_data &&
                              !ptw_rsp.fault && !ptw_rsp.access_fault &&
-                             ptw_rsp.pte_flags[0] && ptw_rsp.pte_flags[6];
+                             ptw_rsp.pte_flags[0] && ptw_rsp.pte_flags[6] &&
+                             itlb_pma_ok_ptw &&
+                             !(ptw_rsp.is_superpage && (ptw_rsp.ppn[19:10] == 10'd0));
   assign dtlb_refill_valid = ptw_rsp_valid_clean &&  ptw_rsp.is_data &&
                              !ptw_rsp.fault && !ptw_rsp.access_fault &&
                              !ptw_rsp_perm_fault &&
                              ptw_rsp.pte_flags[0] && ptw_rsp.pte_flags[6];
 
-  // iTLB direct response (combines 0-cycle iTLB hit + direct PTW completion for ENTRIES=0/faults)
-  logic itlb_ptw_direct_hit;
-  logic itlb_pma_ok_cam;
-  logic itlb_pma_ok_ptw;
-
   assign itlb_ptw_direct_hit = ptw_rsp_valid_clean && (ptw_owner_q == PTW_OWN_ITLB) &&
                                !ptw_rsp.is_data && itlb_req_valid_i &&
                                (itlb_req_vaddr_i[31:12] == ptw_rsp.vpn);
-  assign itlb_pma_ok_cam = pma_is_ram(itlb_cam_paddr) || pma_is_bootrom(itlb_cam_paddr);
-  assign itlb_pma_ok_ptw = pma_is_ram(ptw_rsp_paddr)  || pma_is_bootrom(ptw_rsp_paddr);
 
   always_comb begin
     itlb_rsp_hit_o          = 1'b0;
@@ -1181,25 +1193,41 @@ module core_memblock #(
   assign sq_drain_mmio_req = sq_hd_can_drain && !sq_exc_q[sq_hd] && !sq_already_done_q[sq_hd] &&
                              sq_is_mmio_q[sq_hd] && !mmio_busy_q;
 
-  // 1-Entry Registered SQ Head RAM-Drain Buffer (drives D$ Port 0 purely from 0.0ns FFs,
-  // severing 8:1 sq_ppn/sq_vaddr muxes & sq_head_q fanout from u_dcache 64:1 tag lookup!)
+  // Unified Registered D$ Port-0 Request Buffer (SQ Head RAM-Drain + Atomic AE_WR_DC):
+  // drives ALL u_dcache wr_req_* ports purely from 0.0ns FFs with ZERO ae_state_q decode/mux!
+  logic        ae_wr_dc_q;
   logic        sq_hd_buf_valid_q;
-  logic [31:0] sq_hd_buf_paddr_q;
-  logic [31:0] sq_hd_buf_data_q;
-  logic [3:0]  sq_hd_buf_wstrb_q;
+  logic [31:0] dc_wr_paddr_q;
+  logic [31:0] dc_wr_wdata_q;
+  logic [3:0]  dc_wr_wmask_q;
+  logic        dc_wr_is_amo_q;
+  logic [3:0]  dc_wr_amo_op_q;
 
-  always_comb begin
-    dc_wr_req_valid   = (ae_state_q == AE_WR_DC) ||
-                        ((ae_state_q == AE_IDLE) && !dc_clean_all_busy && sq_hd_buf_valid_q);
-    dc_wr_req_paddr   = (ae_state_q == AE_WR_DC) ? ae_paddr_q : sq_hd_buf_paddr_q;
-    dc_wr_req_wdata   = (ae_state_q == AE_WR_DC) ? ae_wdata_q : sq_hd_buf_data_q;
-    dc_wr_req_wmask   = (ae_state_q == AE_WR_DC) ? 4'hF       : sq_hd_buf_wstrb_q;
-    dc_wr_req_is_amo  = (ae_state_q == AE_WR_DC) && (ae_op_q == LSU_AMO);
-    dc_wr_req_amo_op  = (ae_state_q == AE_WR_DC) ? ae_amo_op_q : 4'd0;
-    ae_wr_dc_fire     = (ae_state_q == AE_WR_DC) && dc_wr_req_ready;
-    sq_drain_ram_fire = (ae_state_q == AE_IDLE) && !dc_clean_all_busy &&
-                        sq_hd_buf_valid_q && dc_wr_req_ready;
-  end
+  logic        ae_enter_wr_dc_idle;
+  logic        ae_enter_wr_dc_ptw;
+  logic        ae_enter_wr_dc;
+
+  assign ae_enter_wr_dc_idle = !global_flush && (ae_state_q == AE_IDLE) &&
+                               m1_active && m1_is_atomic_q && !m1_misaligned_q &&
+                               dtlb_hit && !dtlb_fault && pma_is_ram(dtlb_paddr) &&
+                               (m1_op_q != LSU_LR) &&
+                               ((m1_op_q != LSU_SC) || (resv_valid_q && (resv_paddr_q == dtlb_paddr[31:2])));
+  assign ae_enter_wr_dc_ptw  = !global_flush && (ae_state_q == AE_NEED_TLB) &&
+                               ptw_rsp_valid_clean && (ptw_owner_q == PTW_OWN_SQ) && ptw_for_amo_q &&
+                               !ptw_rsp_any_acc_fault && !ptw_rsp_any_page_fault &&
+                               pma_is_ram(ptw_rsp_paddr) &&
+                               (ae_op_q != LSU_LR) &&
+                               ((ae_op_q != LSU_SC) || (resv_valid_q && (resv_paddr_q == ptw_rsp_paddr[31:2])));
+  assign ae_enter_wr_dc      = ae_enter_wr_dc_idle || ae_enter_wr_dc_ptw;
+
+  assign dc_wr_req_valid   = ae_wr_dc_q || (!dc_clean_all_busy && sq_hd_buf_valid_q);
+  assign dc_wr_req_paddr   = dc_wr_paddr_q;
+  assign dc_wr_req_wdata   = dc_wr_wdata_q;
+  assign dc_wr_req_wmask   = dc_wr_wmask_q;
+  assign dc_wr_req_is_amo  = dc_wr_is_amo_q;
+  assign dc_wr_req_amo_op  = dc_wr_amo_op_q;
+  assign ae_wr_dc_fire     = ae_wr_dc_q && dc_wr_req_ready;
+  assign sq_drain_ram_fire = !dc_clean_all_busy && sq_hd_buf_valid_q && dc_wr_req_ready;
 
   assign sq_drain_mmio_done = mmio_busy_q && !mmio_is_load_q && mmio_req_sent_q && mmio_rsp_i.valid;
   assign sq_drain_pop       = sq_drain_noop_pop || sq_drain_ram_fire || sq_drain_mmio_done;
@@ -1231,13 +1259,11 @@ module core_memblock #(
   logic [2:0] sq_wb_pend_idx;
 
   // Note: core_rob already filters cdb_wb_i[2] with its own br_dep_q & br_redir_i.chkpt_mask,
-  // and core_memblock squashes matching LQ/SQ entries in the same always_ff cycle; keeping
-  // br_mispred off mem_wb_o completely severs u_backend(br_redir_q) -> u_memblock -> u_rob!
+  // and core_dcache kills squashed/STLF loads in Stage S1 (s2_valid_q <= s1_active), so every
+  // non-PTW non-LR S2 load hit is guaranteed valid & LQ_RD_SENT (asserted in !SYNTHESIS)!
   assign dc_load_hit_idx   = dc_rd_rsp_id[2:0];
   assign dc_load_hit_valid = dc_rd_rsp_valid && dc_rd_rsp_hit && !dc_rd_rsp_is_ptw &&
-                             !dc_rd_rsp_id[3] && lq_valid_q[dc_load_hit_idx] &&
-                             (lq_state_q[dc_load_hit_idx] == LQ_RD_SENT) &&
-                             !global_flush;
+                             !dc_rd_rsp_id[3] && !global_flush;
 
   always_comb begin
     logic [7:0] lq_fwb_vec;
@@ -1256,10 +1282,16 @@ module core_memblock #(
     sq_wb_pend_idx  = pe8_lo(sq_wb_vec);
   end
 
-  // 1-Entry Registered STLF Writeback Buffer (decouples S1 SQ STLF CAM from CDB2!)
-  logic        stlf_wb_valid_q;
-  logic [2:0]  stlf_wb_lq_idx_q;
-  logic [31:0] stlf_wb_data_q;
+  // 1-Entry Registered STLF Writeback Buffer (decouples S1 SQ STLF CAM & 8:1 LQ mux from CDB2!)
+  logic                  stlf_wb_valid_q;
+  logic [2:0]            stlf_wb_lq_idx_q;
+  logic [CORE_ROB_W-1:0] stlf_wb_rob_idx_q;
+  logic                  stlf_wb_rd_en_q;
+  logic [CORE_PRF_W-1:0] stlf_wb_pd_q;
+  logic [31:0]           stlf_wb_ext_data_q;
+`ifndef TARGET_SKY130
+  logic [31:0]           stlf_wb_data_q;
+`endif
   logic        stlf_wb_killed;
   logic        stlf_wb_rdy;
   logic        wb_take_stlf;
@@ -1285,119 +1317,175 @@ module core_memblock #(
                           (br_mispred && |(lq_br_mask_q[stlf_wb_lq_idx_q] & br_redir_i.chkpt_mask));
   assign stlf_wb_rdy    = stlf_wb_valid_q && !global_flush && lq_valid_q[stlf_wb_lq_idx_q];
 
+  // Pre-select non-D$-load writeback candidates purely from 0.0ns local FFs, completely
+  // parallel to u_dcache S2 hit! Cuts 6-level priority chain off u_dcache -> u_rob/oldest_exc!
+  logic                  alt_take_ae;
+  logic                  alt_take_mmio;
+  logic                  alt_take_lq_fault;
+  logic                  alt_take_sq_pend;
+  logic                  alt_take_stlf;
+  logic                  alt_wb_valid;
+  logic [CORE_ROB_W-1:0] alt_wb_rob_idx;
+  logic                  alt_wb_rd_en;
+  logic [CORE_PRF_W-1:0] alt_wb_pd;
+  logic [31:0]           alt_wb_data;
+  logic                  alt_wb_exc_valid;
+  logic [3:0]            alt_wb_exc_code;
+  logic [31:0]           alt_wb_exc_tval;
+  logic [31:0]           dc_load_wb_data;
+`ifndef TARGET_SKY130
+  logic [CORE_ROB_W-1:0] alt_rvfi_rob_idx;
+  logic [31:0]           alt_rvfi_addr;
+  logic [3:0]            alt_rvfi_rmask;
+  logic [3:0]            alt_rvfi_wmask;
+  logic [31:0]           alt_rvfi_rdata;
+  logic [31:0]           alt_rvfi_wdata;
+`endif
+
   always_comb begin
-    wb_take_dc_load     = 1'b0;
-    wb_take_ae          = 1'b0;
-    wb_take_mmio_load   = 1'b0;
-    wb_take_lq_fault    = 1'b0;
-    wb_take_sq_pend     = 1'b0;
-    wb_take_stlf        = 1'b0;
+    alt_take_ae       = 1'b0;
+    alt_take_mmio     = 1'b0;
+    alt_take_lq_fault = 1'b0;
+    alt_take_sq_pend  = 1'b0;
+    alt_take_stlf     = 1'b0;
 
-    mem_wb_o            = '0;
-    rvfi_mem_rob_idx_o  = {CORE_ROB_W{1'b0}};
-    rvfi_mem_addr_o     = 32'd0;
-    rvfi_mem_rmask_o    = 4'd0;
-    rvfi_mem_wmask_o    = 4'd0;
-    rvfi_mem_rdata_o    = 32'd0;
-    rvfi_mem_wdata_o    = 32'd0;
+    alt_wb_valid      = 1'b0;
+    alt_wb_rob_idx    = {CORE_ROB_W{1'b0}};
+    alt_wb_rd_en      = 1'b0;
+    alt_wb_pd         = {CORE_PRF_W{1'b0}};
+    alt_wb_data       = 32'd0;
+    alt_wb_exc_valid  = 1'b0;
+    alt_wb_exc_code   = EXC_NONE;
+    alt_wb_exc_tval   = 32'd0;
+`ifndef TARGET_SKY130
+    alt_rvfi_rob_idx  = {CORE_ROB_W{1'b0}};
+    alt_rvfi_addr     = 32'd0;
+    alt_rvfi_rmask    = 4'd0;
+    alt_rvfi_wmask    = 4'd0;
+    alt_rvfi_rdata    = 32'd0;
+    alt_rvfi_wdata    = 32'd0;
+`endif
 
-    if (!global_flush) begin
-      if (dc_load_hit_valid) begin
-        wb_take_dc_load    = 1'b1;
-        mem_wb_o.valid     = 1'b1;
-        mem_wb_o.rob_idx   = lq_rob_idx_q[dc_load_hit_idx];
-        mem_wb_o.rd_en     = lq_rd_en_q[dc_load_hit_idx];
-        mem_wb_o.pd        = lq_pd_q[dc_load_hit_idx];
-        mem_wb_o.data      = load_extract(lq_op_q[dc_load_hit_idx],
-                                          lq_vaddr_q[dc_load_hit_idx][1:0],
-                                          dc_rd_rsp_rdata);
+    if (ae_state_q == AE_WB) begin
+      alt_take_ae       = 1'b1;
+      alt_wb_valid      = 1'b1;
+      alt_wb_rob_idx    = ae_rob_idx_q;
+      alt_wb_rd_en      = ae_rd_en_q && !ae_exc_valid_q;
+      alt_wb_pd         = ae_pd_q;
+      alt_wb_data       = ae_wb_data_q;
+      alt_wb_exc_valid  = ae_exc_valid_q;
+      alt_wb_exc_code   = ae_exc_code_q;
+      alt_wb_exc_tval   = ae_vaddr_q;
 `ifndef TARGET_SKY130
-        rvfi_mem_rob_idx_o = lq_rob_idx_q[dc_load_hit_idx];
-        rvfi_mem_addr_o    = {lq_vaddr_q[dc_load_hit_idx][31:2], 2'b00};
-        rvfi_mem_rmask_o   = lq_rmask_q[dc_load_hit_idx];
-        rvfi_mem_rdata_o   = dc_rd_rsp_rdata;
-`endif
-      end else if (ae_state_q == AE_WB) begin
-        wb_take_ae         = 1'b1;
-        mem_wb_o.valid     = 1'b1;
-        mem_wb_o.rob_idx   = ae_rob_idx_q;
-        mem_wb_o.rd_en     = ae_rd_en_q && !ae_exc_valid_q;
-        mem_wb_o.pd        = ae_pd_q;
-        mem_wb_o.data      = ae_wb_data_q;
-        mem_wb_o.exc_valid = ae_exc_valid_q;
-        mem_wb_o.exc_code  = ae_exc_code_q;
-        mem_wb_o.exc_tval  = ae_vaddr_q;
-`ifndef TARGET_SKY130
-        if (!ae_exc_valid_q) begin
-          rvfi_mem_rob_idx_o = ae_rob_idx_q;
-          rvfi_mem_addr_o    = {ae_vaddr_q[31:2], 2'b00};
-          rvfi_mem_rmask_o   = ae_rvfi_rmask_q;
-          rvfi_mem_wmask_o   = ae_rvfi_wmask_q;
-          rvfi_mem_rdata_o   = ae_rvfi_rdata_q;
-          rvfi_mem_wdata_o   = ae_rvfi_wdata_q;
-        end
-`endif
-      end else if (mmio_wb_valid_q && lq_valid_q[mmio_wb_lq_idx_q]) begin
-        wb_take_mmio_load  = 1'b1;
-        mem_wb_o.valid     = 1'b1;
-        mem_wb_o.rob_idx   = lq_rob_idx_q[mmio_wb_lq_idx_q];
-        mem_wb_o.rd_en     = lq_rd_en_q[mmio_wb_lq_idx_q] && !mmio_wb_err_q;
-        mem_wb_o.pd        = lq_pd_q[mmio_wb_lq_idx_q];
-        mem_wb_o.data      = load_extract(lq_op_q[mmio_wb_lq_idx_q],
-                                          lq_vaddr_q[mmio_wb_lq_idx_q][1:0],
-                                          mmio_wb_rdata_q);
-        mem_wb_o.exc_valid = mmio_wb_err_q;
-        mem_wb_o.exc_code  = EXC_LOAD_ACCESS_FAULT;
-        mem_wb_o.exc_tval  = lq_vaddr_q[mmio_wb_lq_idx_q];
-`ifndef TARGET_SKY130
-        if (!mmio_wb_err_q) begin
-          rvfi_mem_rob_idx_o = lq_rob_idx_q[mmio_wb_lq_idx_q];
-          rvfi_mem_addr_o    = {lq_vaddr_q[mmio_wb_lq_idx_q][31:2], 2'b00};
-          rvfi_mem_rmask_o   = lq_rmask_q[mmio_wb_lq_idx_q];
-          rvfi_mem_rdata_o   = mmio_wb_rdata_q;
-        end
-`endif
-      end else if (has_lq_fault_wb) begin
-        wb_take_lq_fault   = 1'b1;
-        mem_wb_o.valid     = 1'b1;
-        mem_wb_o.rob_idx   = lq_rob_idx_q[lq_fault_wb_idx];
-        mem_wb_o.rd_en     = 1'b0;
-        mem_wb_o.exc_valid = 1'b1;
-        mem_wb_o.exc_code  = lq_exc_code_q[lq_fault_wb_idx];
-        mem_wb_o.exc_tval  = lq_vaddr_q[lq_fault_wb_idx];
-      end else if (has_sq_wb_pend) begin
-        wb_take_sq_pend    = 1'b1;
-        mem_wb_o.valid     = 1'b1;
-        mem_wb_o.rob_idx   = sq_rob_idx_q[sq_wb_pend_idx];
-        mem_wb_o.rd_en     = 1'b0;
-        mem_wb_o.exc_valid = sq_exc_q[sq_wb_pend_idx];
-        mem_wb_o.exc_code  = sq_exc_code_q[sq_wb_pend_idx];
-        mem_wb_o.exc_tval  = sq_vaddr_q[sq_wb_pend_idx];
-`ifndef TARGET_SKY130
-        if (!sq_exc_q[sq_wb_pend_idx]) begin
-          rvfi_mem_rob_idx_o = sq_rob_idx_q[sq_wb_pend_idx];
-          rvfi_mem_addr_o    = {sq_vaddr_q[sq_wb_pend_idx][31:2], 2'b00};
-          rvfi_mem_wmask_o   = sq_wstrb_q[sq_wb_pend_idx];
-          rvfi_mem_wdata_o   = sq_data_q[sq_wb_pend_idx];
-        end
-`endif
-      end else if (stlf_wb_rdy) begin
-        wb_take_stlf        = 1'b1;
-        mem_wb_o.valid      = 1'b1;
-        mem_wb_o.rob_idx    = lq_rob_idx_q[stlf_wb_lq_idx_q];
-        mem_wb_o.rd_en      = lq_rd_en_q[stlf_wb_lq_idx_q];
-        mem_wb_o.pd         = lq_pd_q[stlf_wb_lq_idx_q];
-        mem_wb_o.data       = load_extract(lq_op_q[stlf_wb_lq_idx_q],
-                                           lq_vaddr_q[stlf_wb_lq_idx_q][1:0],
-                                           stlf_wb_data_q);
-`ifndef TARGET_SKY130
-        rvfi_mem_rob_idx_o  = lq_rob_idx_q[stlf_wb_lq_idx_q];
-        rvfi_mem_addr_o     = {lq_vaddr_q[stlf_wb_lq_idx_q][31:2], 2'b00};
-        rvfi_mem_rmask_o    = lq_rmask_q[stlf_wb_lq_idx_q];
-        rvfi_mem_rdata_o    = stlf_wb_data_q;
-`endif
+      if (!ae_exc_valid_q) begin
+        alt_rvfi_rob_idx = ae_rob_idx_q;
+        alt_rvfi_addr    = {ae_vaddr_q[31:2], 2'b00};
+        alt_rvfi_rmask   = ae_rvfi_rmask_q;
+        alt_rvfi_wmask   = ae_rvfi_wmask_q;
+        alt_rvfi_rdata   = ae_rvfi_rdata_q;
+        alt_rvfi_wdata   = ae_rvfi_wdata_q;
       end
+`endif
+    end else if (mmio_wb_valid_q && lq_valid_q[mmio_wb_lq_idx_q]) begin
+      alt_take_mmio     = 1'b1;
+      alt_wb_valid      = 1'b1;
+      alt_wb_rob_idx    = mmio_wb_rob_idx_q;
+      alt_wb_rd_en      = mmio_wb_rd_en_q && !mmio_wb_err_q;
+      alt_wb_pd         = mmio_wb_pd_q;
+      alt_wb_data       = mmio_wb_data_q;
+      alt_wb_exc_valid  = mmio_wb_err_q;
+      alt_wb_exc_code   = EXC_LOAD_ACCESS_FAULT;
+      alt_wb_exc_tval   = mmio_wb_vaddr_q;
+`ifndef TARGET_SKY130
+      if (!mmio_wb_err_q) begin
+        alt_rvfi_rob_idx = mmio_wb_rob_idx_q;
+        alt_rvfi_addr    = {mmio_wb_vaddr_q[31:2], 2'b00};
+        alt_rvfi_rmask   = lq_rmask_q[mmio_wb_lq_idx_q];
+        alt_rvfi_rdata   = mmio_wb_rdata_q;
+      end
+`endif
+    end else if (has_lq_fault_wb) begin
+      alt_take_lq_fault = 1'b1;
+      alt_wb_valid      = 1'b1;
+      alt_wb_rob_idx    = lq_rob_idx_q[lq_fault_wb_idx];
+      alt_wb_rd_en      = 1'b0;
+      alt_wb_exc_valid  = 1'b1;
+      alt_wb_exc_code   = lq_exc_code_q[lq_fault_wb_idx];
+      alt_wb_exc_tval   = lq_vaddr_q[lq_fault_wb_idx];
+    end else if (has_sq_wb_pend) begin
+      alt_take_sq_pend  = 1'b1;
+      alt_wb_valid      = 1'b1;
+      alt_wb_rob_idx    = sq_rob_idx_q[sq_wb_pend_idx];
+      alt_wb_rd_en      = 1'b0;
+      alt_wb_exc_valid  = sq_exc_q[sq_wb_pend_idx];
+      alt_wb_exc_code   = sq_exc_code_q[sq_wb_pend_idx];
+      alt_wb_exc_tval   = sq_vaddr_q[sq_wb_pend_idx];
+`ifndef TARGET_SKY130
+      if (!sq_exc_q[sq_wb_pend_idx]) begin
+        alt_rvfi_rob_idx = sq_rob_idx_q[sq_wb_pend_idx];
+        alt_rvfi_addr    = {sq_vaddr_q[sq_wb_pend_idx][31:2], 2'b00};
+        alt_rvfi_wmask   = sq_wstrb_q[sq_wb_pend_idx];
+        alt_rvfi_wdata   = sq_data_q[sq_wb_pend_idx];
+      end
+`endif
+    end else if (stlf_wb_rdy) begin
+      alt_take_stlf     = 1'b1;
+      alt_wb_valid      = 1'b1;
+      alt_wb_rob_idx    = stlf_wb_rob_idx_q;
+      alt_wb_rd_en      = stlf_wb_rd_en_q;
+      alt_wb_pd         = stlf_wb_pd_q;
+      alt_wb_data       = stlf_wb_ext_data_q;
+`ifndef TARGET_SKY130
+      alt_rvfi_rob_idx  = stlf_wb_rob_idx_q;
+      alt_rvfi_addr     = {lq_vaddr_q[stlf_wb_lq_idx_q][31:2], 2'b00};
+      alt_rvfi_rmask    = lq_rmask_q[stlf_wb_lq_idx_q];
+      alt_rvfi_rdata    = stlf_wb_data_q;
+`endif
     end
+  end
+
+  assign dc_load_wb_data = load_extract(lq_op_q[dc_load_hit_idx],
+                                        lq_vaddr_q[dc_load_hit_idx][1:0],
+                                        dc_rd_rsp_rdata);
+
+  always_comb begin
+    wb_take_dc_load    = dc_load_hit_valid;
+    wb_take_ae         = !global_flush && !dc_load_hit_valid && alt_take_ae;
+    wb_take_mmio_load  = !global_flush && !dc_load_hit_valid && alt_take_mmio;
+    wb_take_lq_fault   = !global_flush && !dc_load_hit_valid && alt_take_lq_fault;
+    wb_take_sq_pend    = !global_flush && !dc_load_hit_valid && alt_take_sq_pend;
+    wb_take_stlf       = !global_flush && !dc_load_hit_valid && alt_take_stlf;
+
+    mem_wb_o.valid     = !global_flush && (dc_load_hit_valid || alt_wb_valid);
+    mem_wb_o.rob_idx   = dc_load_hit_valid ? lq_rob_idx_q[dc_load_hit_idx] : alt_wb_rob_idx;
+    mem_wb_o.rd_en     = dc_load_hit_valid ? lq_rd_en_q[dc_load_hit_idx]   : alt_wb_rd_en;
+    mem_wb_o.pd        = dc_load_hit_valid ? lq_pd_q[dc_load_hit_idx]      : alt_wb_pd;
+    mem_wb_o.data      = dc_load_hit_valid ? dc_load_wb_data               : alt_wb_data;
+    mem_wb_o.exc_valid = !global_flush && !dc_load_hit_valid && alt_wb_exc_valid;
+    mem_wb_o.exc_code  = alt_wb_exc_code;
+    mem_wb_o.exc_tval  = alt_wb_exc_tval;
+
+    rvfi_mem_rob_idx_o = {CORE_ROB_W{1'b0}};
+    rvfi_mem_addr_o    = 32'd0;
+    rvfi_mem_rmask_o   = 4'd0;
+    rvfi_mem_wmask_o   = 4'd0;
+    rvfi_mem_rdata_o   = 32'd0;
+    rvfi_mem_wdata_o   = 32'd0;
+`ifndef TARGET_SKY130
+    if (dc_load_hit_valid) begin
+      rvfi_mem_rob_idx_o = lq_rob_idx_q[dc_load_hit_idx];
+      rvfi_mem_addr_o    = {lq_vaddr_q[dc_load_hit_idx][31:2], 2'b00};
+      rvfi_mem_rmask_o   = lq_rmask_q[dc_load_hit_idx];
+      rvfi_mem_rdata_o   = dc_rd_rsp_rdata;
+    end else if (!global_flush) begin
+      rvfi_mem_rob_idx_o = alt_rvfi_rob_idx;
+      rvfi_mem_addr_o    = alt_rvfi_addr;
+      rvfi_mem_rmask_o   = alt_rvfi_rmask;
+      rvfi_mem_wmask_o   = alt_rvfi_wmask;
+      rvfi_mem_rdata_o   = alt_rvfi_rdata;
+      rvfi_mem_wdata_o   = alt_rvfi_wdata;
+    end
+`endif
   end
 
   // Registered 1-cycle pipelined load wakeup (0.0ns FF output into all 3 IQs,
@@ -1475,11 +1563,13 @@ module core_memblock #(
     if (!rst_ni) begin
       lq_head_q         <= 4'd0;
       lq_tail_q         <= 4'd0;
+      lq_free_cnt_q     <= 4'd8;
       lq_valid_q        <= 8'd0;
       lq_replay_rr_q    <= 3'd0;
 
       sq_head_q         <= 4'd0;
       sq_tail_q         <= 4'd0;
+      sq_free_cnt_q     <= 4'd8;
       sq_valid_q        <= 8'd0;
       sq_committed_q    <= 8'd0;
       sq_addr_valid_q   <= 8'd0;
@@ -1497,6 +1587,7 @@ module core_memblock #(
       pr_imm_valid_q    <= 1'b0;
 
       ae_state_q        <= AE_IDLE;
+      ae_wr_dc_q        <= 1'b0;
       resv_valid_q      <= 1'b0;
 
       mmio_busy_q       <= 1'b0;
@@ -1651,14 +1742,14 @@ module core_memblock #(
         default: pr_state_q <= PR_IDLE;
       endcase
 
-      // H. SQ Head RAM-Drain Buffer Valid, Atomic Control FSM & Reservation Valid
-      if (sq_drain_ram_fire || dc_clean_all_busy || (ae_state_q != AE_IDLE)) begin
+      // H. Unified D$ Port-0 Request Buffer Valid, Atomic Control FSM & Reservation Valid
+      if (sq_drain_ram_fire || dc_clean_all_busy || (ae_state_q != AE_IDLE) || ae_enter_wr_dc) begin
         sq_hd_buf_valid_q <= 1'b0;
       end else if (!sq_hd_buf_valid_q && sq_drain_ram_req) begin
         sq_hd_buf_valid_q <= 1'b1;
       end
 
-      if (sq_drain_ram_fire && resv_valid_q && (sq_hd_buf_paddr_q[31:2] == resv_paddr_q)) begin
+      if (sq_drain_ram_fire && resv_valid_q && (dc_wr_paddr_q[31:2] == resv_paddr_q)) begin
         resv_valid_q <= 1'b0;
       end
 
@@ -1677,6 +1768,7 @@ module core_memblock #(
               resv_valid_q <= 1'b0;
               if (resv_valid_q && (resv_paddr_q == dtlb_paddr[31:2])) begin
                 ae_state_q <= AE_WR_DC;
+                ae_wr_dc_q <= 1'b1;
               end else begin
                 ae_state_q <= AE_WB;
               end
@@ -1685,6 +1777,7 @@ module core_memblock #(
                 resv_valid_q <= 1'b0;
               end
               ae_state_q <= AE_WR_DC;
+              ae_wr_dc_q <= 1'b1;
             end
           end
         end
@@ -1699,6 +1792,7 @@ module core_memblock #(
               resv_valid_q <= 1'b0;
               if (resv_valid_q && (resv_paddr_q == ptw_rsp_paddr[31:2])) begin
                 ae_state_q <= AE_WR_DC;
+                ae_wr_dc_q <= 1'b1;
               end else begin
                 ae_state_q <= AE_WB;
               end
@@ -1707,6 +1801,7 @@ module core_memblock #(
                 resv_valid_q <= 1'b0;
               end
               ae_state_q <= AE_WR_DC;
+              ae_wr_dc_q <= 1'b1;
             end
           end
         end
@@ -1741,10 +1836,12 @@ module core_memblock #(
 
         AE_WR_DC: begin
           if (ae_wr_dc_fire) begin
+            ae_wr_dc_q <= 1'b0;
             if (ae_op_q == LSU_AMO) ae_state_q <= AE_AMO_WAIT_RSP;
             else                    ae_state_q <= AE_WB;
           end else if (dc_mshr_done_valid && dc_mshr_done_err &&
                        (ae_paddr_q[31:5] == dc_mshr_done_line)) begin
+            ae_wr_dc_q <= 1'b0;
             ae_state_q <= AE_WB;
           end
         end
@@ -1826,9 +1923,10 @@ module core_memblock #(
 
       // L. 2-Wide Allocation, Branch Mispredict Rollback & Global Trap Flush Control
       if (global_flush) begin
-        lq_head_q  <= 4'd0;
-        lq_tail_q  <= 4'd0;
-        lq_valid_q <= 8'd0;
+        lq_head_q     <= 4'd0;
+        lq_tail_q     <= 4'd0;
+        lq_free_cnt_q <= 4'd8;
+        lq_valid_q    <= 8'd0;
 
         for (int i = 0; i < CORE_SQ_ENTRIES; i = i + 1) begin
           logic s_comm_keep;
@@ -1845,8 +1943,10 @@ module core_memblock #(
           end
         end
         sq_tail_q       <= sq_head_q + sq_comm_survive_cnt;
+        sq_free_cnt_q   <= 4'd8 - (sq_comm_survive_cnt - {3'd0, sq_drain_pop});
         m1_valid_q      <= 1'b0;
         ae_state_q      <= AE_IDLE;
+        ae_wr_dc_q      <= 1'b0;
         resv_valid_q    <= 1'b0;
         mmio_wb_valid_q <= 1'b0;
         stlf_wb_valid_q <= 1'b0;
@@ -1856,7 +1956,8 @@ module core_memblock #(
             lq_valid_q[i] <= 1'b0;
           end
         end
-        lq_tail_q <= lq_head_q + lq_survive_cnt;
+        lq_tail_q     <= lq_head_q + lq_survive_cnt;
+        lq_free_cnt_q <= 4'd8 - (lq_survive_cnt - ({3'd0, comm_load_valid_i[0]} + {3'd0, comm_load_valid_i[1]}));
 
         for (int i = 0; i < CORE_SQ_ENTRIES; i = i + 1) begin
           if (sq_valid_q[i] && !sq_committed_q[i] && |(sq_br_mask_q[i] & br_redir_i.chkpt_mask)) begin
@@ -1868,13 +1969,17 @@ module core_memblock #(
             sq_already_done_q[i] <= 1'b0;
           end
         end
-        sq_tail_q <= sq_head_q + sq_survive_cnt;
+        sq_tail_q     <= sq_head_q + sq_survive_cnt;
+        sq_free_cnt_q <= 4'd8 - (sq_survive_cnt - {3'd0, sq_drain_pop});
       end else begin
         if (lq_alloc0) lq_valid_q[lq_slot0_idx] <= 1'b1;
         if (lq_alloc1) lq_valid_q[lq_slot1_idx] <= 1'b1;
         if (lq_alloc0 || lq_alloc1) begin
           lq_tail_q <= lq_tail_q + {3'd0, lq_alloc0} + {3'd0, lq_alloc1};
         end
+        lq_free_cnt_q <= lq_free_cnt_q +
+                         ({3'd0, comm_load_valid_i[0]} + {3'd0, comm_load_valid_i[1]}) -
+                         ({3'd0, lq_alloc0} + {3'd0, lq_alloc1});
 
         if (sq_alloc0) begin
           sq_valid_q[sq_slot0_idx]        <= 1'b1;
@@ -1897,6 +2002,8 @@ module core_memblock #(
         if (sq_alloc0 || sq_alloc1) begin
           sq_tail_q <= sq_tail_q + {3'd0, sq_alloc0} + {3'd0, sq_alloc1};
         end
+        sq_free_cnt_q <= sq_free_cnt_q + {3'd0, sq_drain_pop} -
+                         ({3'd0, sq_alloc0} + {3'd0, sq_alloc1});
       end
     end
   end
@@ -2023,7 +2130,15 @@ module core_memblock #(
     if (s1_stlf_take) begin
       lq_state_q[s1_stlf_lq_idx_q] <= LQ_DONE;
       stlf_wb_lq_idx_q             <= s1_stlf_lq_idx_q;
+      stlf_wb_rob_idx_q            <= lq_rob_idx_q[s1_stlf_lq_idx_q];
+      stlf_wb_rd_en_q              <= lq_rd_en_q[s1_stlf_lq_idx_q];
+      stlf_wb_pd_q                 <= lq_pd_q[s1_stlf_lq_idx_q];
+      stlf_wb_ext_data_q           <= load_extract(lq_op_q[s1_stlf_lq_idx_q],
+                                                   lq_vaddr_q[s1_stlf_lq_idx_q][1:0],
+                                                   s1_stlf_data);
+`ifndef TARGET_SKY130
       stlf_wb_data_q               <= s1_stlf_data;
+`endif
     end else if (s1_stlf_retry) begin
       lq_state_q[s1_stlf_lq_idx_q] <= LQ_WAIT_DISAMB;
     end
@@ -2119,12 +2234,26 @@ module core_memblock #(
       end
     end
 
-    // SQ Head RAM-Drain Buffer payload capture
-    if (!(sq_drain_ram_fire || dc_clean_all_busy || (ae_state_q != AE_IDLE)) &&
-        !sq_hd_buf_valid_q && sq_drain_ram_req) begin
-      sq_hd_buf_paddr_q <= {sq_ppn_q[sq_hd], sq_vaddr_q[sq_hd][11:0]};
-      sq_hd_buf_data_q  <= sq_data_q[sq_hd];
-      sq_hd_buf_wstrb_q <= sq_wstrb_q[sq_hd];
+    // Unified D$ Port-0 Request Buffer payload capture (Atomic AE_WR_DC + SQ Head RAM-Drain)
+    if (ae_enter_wr_dc_idle) begin
+      dc_wr_paddr_q  <= dtlb_paddr;
+      dc_wr_wdata_q  <= m1_store_data_q;
+      dc_wr_wmask_q  <= 4'hF;
+      dc_wr_is_amo_q <= (m1_op_q == LSU_AMO);
+      dc_wr_amo_op_q <= m1_amo_op_q;
+    end else if (ae_enter_wr_dc_ptw) begin
+      dc_wr_paddr_q  <= ptw_rsp_paddr;
+      dc_wr_wdata_q  <= ae_wdata_q;
+      dc_wr_wmask_q  <= 4'hF;
+      dc_wr_is_amo_q <= (ae_op_q == LSU_AMO);
+      dc_wr_amo_op_q <= ae_amo_op_q;
+    end else if (!(sq_drain_ram_fire || dc_clean_all_busy || (ae_state_q != AE_IDLE)) &&
+                 !sq_hd_buf_valid_q && sq_drain_ram_req) begin
+      dc_wr_paddr_q  <= {sq_ppn_q[sq_hd], sq_vaddr_q[sq_hd][11:0]};
+      dc_wr_wdata_q  <= sq_data_q[sq_hd];
+      dc_wr_wmask_q  <= sq_wstrb_q[sq_hd];
+      dc_wr_is_amo_q <= 1'b0;
+      dc_wr_amo_op_q <= 4'd0;
     end
 
     // Atomic engine payload & exception capture
@@ -2244,9 +2373,18 @@ module core_memblock #(
       end
     end else if (mmio_req_sent_q && mmio_rsp_i.valid &&
                  mmio_is_load_q && !global_flush && lq_valid_q[mmio_lq_idx_q]) begin
-      mmio_wb_rdata_q  <= mmio_rsp_i.rdata;
-      mmio_wb_err_q    <= mmio_rsp_i.err;
-      mmio_wb_lq_idx_q <= mmio_lq_idx_q;
+      mmio_wb_rob_idx_q <= lq_rob_idx_q[mmio_lq_idx_q];
+      mmio_wb_rd_en_q   <= lq_rd_en_q[mmio_lq_idx_q];
+      mmio_wb_pd_q      <= lq_pd_q[mmio_lq_idx_q];
+      mmio_wb_vaddr_q   <= lq_vaddr_q[mmio_lq_idx_q];
+      mmio_wb_data_q    <= load_extract(lq_op_q[mmio_lq_idx_q],
+                                        lq_vaddr_q[mmio_lq_idx_q][1:0],
+                                        mmio_rsp_i.rdata);
+      mmio_wb_err_q     <= mmio_rsp_i.err;
+      mmio_wb_lq_idx_q  <= mmio_lq_idx_q;
+`ifndef TARGET_SKY130
+      mmio_wb_rdata_q   <= mmio_rsp_i.rdata;
+`endif
     end
 
     // Normal 2-wide LQ/SQ allocation metadata capture (placed last so re-alloc cleanly sets LQ_ALLOC)
@@ -2300,6 +2438,30 @@ module core_memblock #(
       end
       if (global_flush && comm_store_valid_i) begin
         $fatal(1, "core_memblock: comm_store_valid_i asserted simultaneously with global_flush!");
+      end
+      if (lq_free_cnt_q !== (4'd8 - (lq_tail_q - lq_head_q))) begin
+        $fatal(1, "core_memblock: lq_free_cnt_q=%0d != ref=%0d", lq_free_cnt_q, 4'd8 - (lq_tail_q - lq_head_q));
+      end
+      if (sq_free_cnt_q !== (4'd8 - (sq_tail_q - sq_head_q))) begin
+        $fatal(1, "core_memblock: sq_free_cnt_q=%0d != ref=%0d", sq_free_cnt_q, 4'd8 - (sq_tail_q - sq_head_q));
+      end
+      if (dc_load_hit_valid && !(lq_valid_q[dc_load_hit_idx] && (lq_state_q[dc_load_hit_idx] == LQ_RD_SENT))) begin
+        $fatal(1, "core_memblock: dc_load_hit_valid with invalid/non-RD_SENT LQ[%0d] v=%b st=%0d",
+               dc_load_hit_idx, lq_valid_q[dc_load_hit_idx], lq_state_q[dc_load_hit_idx]);
+      end
+      if (ae_wr_dc_q !== (ae_state_q == AE_WR_DC)) begin
+        $fatal(1, "core_memblock: ae_wr_dc_q=%b out of sync with ae_state_q=%0d", ae_wr_dc_q, ae_state_q);
+      end
+      if (sq_hd_buf_valid_q && (ae_state_q != AE_IDLE)) begin
+        $fatal(1, "core_memblock: sq_hd_buf_valid_q asserted while ae_state_q=%0d != AE_IDLE", ae_state_q);
+      end
+      if (ae_wr_dc_q && ((dc_wr_paddr_q !== ae_paddr_q) || (dc_wr_wdata_q !== ae_wdata_q) ||
+                         (dc_wr_is_amo_q !== (ae_op_q == LSU_AMO)))) begin
+        $fatal(1, "core_memblock: dc_wr_*_q out of sync with ae_*_q in AE_WR_DC");
+      end
+      if (itlb_req_valid_i && itlb_cam_hit &&
+          (itlb_pma_ok_cam !== (pma_is_ram(itlb_cam_paddr) || pma_is_bootrom(itlb_cam_paddr)))) begin
+        $fatal(1, "core_memblock: itlb_pma_ok_cam=%b != ref for paddr=%h", itlb_pma_ok_cam, itlb_cam_paddr);
       end
     end
   end

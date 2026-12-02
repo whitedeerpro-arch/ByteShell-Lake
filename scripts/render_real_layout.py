@@ -1609,6 +1609,13 @@ def main() -> int:
         pdk / "libs.ref" / "sky130_sram_macros" / "lef" / "sky130_sram_2kbyte_1rw1r_32x512_8.lef",
         pdk / "libs.ref" / "sky130_sram_macros" / "lef" / "sky130_sram_1kbyte_1rw1r_32x256_8.lef",
     ]
+    for hs_lef in (
+        REPO_ROOT / ".tools" / "sky130_fd_sc_hs" / "lef" / "sky130_fd_sc_hs.lef",
+        pdk / "libs.ref" / "sky130_fd_sc_hs" / "lef" / "sky130_fd_sc_hs.lef",
+    ):
+        if hs_lef.is_file():
+            lef_files.append(hs_lef)
+            break
     ck_lef = REPO_ROOT / "lib" / "sky130_ck_hs" / "lef" / "sky130_ck_hs.lef"
     if ck_lef.is_file():
         lef_files.append(ck_lef)

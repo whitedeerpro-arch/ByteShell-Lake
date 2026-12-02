@@ -122,6 +122,7 @@ module core_rob (
   logic [CORE_ROB_ENTRIES-1:0] done_q;
   logic [CORE_ROB_ENTRIES-1:0] exc_valid_q;
   logic                        oldest_exc_v_q;
+  logic                        mem_exc_pipe_v_q;
   logic                        sys_pend_q;
   logic [CORE_ROB_W:0]         head_q;
   logic [CORE_ROB_W-1:0]       h1_q;
@@ -144,6 +145,8 @@ module core_rob (
   logic [CORE_ROB_W-1:0]       oldest_exc_idx_q;
   logic [CORE_BR_MASK_W-1:0]   oldest_exc_br_dep_q;
   logic [31:0]                 oldest_exc_tval_q;
+  logic [CORE_ROB_W-1:0]       mem_exc_pipe_idx_q;
+  logic [31:0]                 mem_exc_pipe_tval_q;
 
   logic                        sys_mret_q;
   logic                        sys_sret_q;
@@ -340,7 +343,8 @@ module core_rob (
     end else if (exc_code_q[h0] == EXC_ECALL_U || exc_code_q[h0] == EXC_ECALL_S || exc_code_q[h0] == EXC_ECALL_M) begin
       exc_tval = 32'd0;
     end else begin
-      exc_tval = (oldest_exc_v_q && (oldest_exc_idx_q == h0)) ? oldest_exc_tval_q : 32'd0;
+      exc_tval = (mem_exc_pipe_v_q && (mem_exc_pipe_idx_q == h0)) ? mem_exc_pipe_tval_q :
+                 ((oldest_exc_v_q  && (oldest_exc_idx_q   == h0)) ? oldest_exc_tval_q   : 32'd0);
     end
 
     trap_valid_o  = take_irq || take_exc;
@@ -419,19 +423,29 @@ module core_rob (
     end
   end
 
-  // Separate compact oldest-exception resolver (keeps oldest_exc_*_q off the 32-entry array!)
+  // Parallel 2-level oldest-exception tournament with 1-cycle pipelined CDB2 (MemBlock) tval
+  // staging (severs u_memblock -> u_rob 2-level age tournament completely, 0-cycle IPC impact!)
+  logic                      mem_exc_in_v;
   logic                      next_exc_v;
   logic                      exc_pay_we;
   logic [CORE_ROB_W-1:0]     next_exc_idx;
   logic [CORE_BR_MASK_W-1:0] next_exc_dep;
   logic [31:0]               next_exc_tval;
 
+  assign mem_exc_in_v = cdb_wb_i[2].valid && cdb_wb_i[2].exc_valid && entry_alive[cdb_wb_i[2].rob_idx];
+
   always_comb begin
-    logic                      cur_v;
-    logic [CORE_ROB_W-1:0]     cur_idx;
-    logic [CORE_BR_MASK_W-1:0] cur_dep;
-    logic [31:0]               cur_tval;
-    logic                      upd;
+    logic                      cur_v, v0, v1, v2, vd;
+    logic [CORE_ROB_W-1:0]     d_cur, d_0, d_1, d_2;
+    logic                      wa_v, wb_v, wab_v;
+    logic                      pick_0, pick_2, pick_b;
+    logic [CORE_ROB_W-1:0]     wa_idx, wa_d, wb_idx, wb_d, wab_idx;
+    logic [31:0]               wa_tval, wb_tval, wab_tval;
+    logic [CORE_BR_MASK_W-1:0] cur_dep_m, dep0_m, dep1_m, dep2_m;
+    logic [CORE_BR_MASK_W-1:0] wa_dep, wb_dep, wab_dep;
+    logic                      br_clr;
+
+    br_clr = br_redir_i.valid && !br_redir_i.mispred;
 
     cur_v = oldest_exc_v_q;
     if (cur_v) begin
@@ -443,41 +457,51 @@ module core_rob (
       end
     end
 
-    cur_idx  = oldest_exc_idx_q;
-    cur_dep  = (br_redir_i.valid && !br_redir_i.mispred) ?
-               (oldest_exc_br_dep_q & ~br_redir_i.chkpt_mask) : oldest_exc_br_dep_q;
-    cur_tval = oldest_exc_tval_q;
-    upd      = cur_v && br_redir_i.valid && !br_redir_i.mispred;
+    v0 = cdb_wb_i[0].valid && cdb_wb_i[0].exc_valid && entry_alive[cdb_wb_i[0].rob_idx];
+    v1 = cdb_wb_i[1].valid && cdb_wb_i[1].exc_valid && entry_alive[cdb_wb_i[1].rob_idx];
+    v2 = mem_exc_pipe_v_q && entry_alive[mem_exc_pipe_idx_q];
+    vd = disp_valid_i[0] && disp_uop_i[0].exc_valid;
 
-    for (int c = 0; c < 3; c = c + 1) begin
-      if (cdb_wb_i[c].valid && cdb_wb_i[c].exc_valid && entry_alive[cdb_wb_i[c].rob_idx]) begin
-        if (!cur_v || rob_is_older(cdb_wb_i[c].rob_idx, cur_idx, h0)) begin
-          cur_v    = 1'b1;
-          cur_idx  = cdb_wb_i[c].rob_idx;
-          cur_dep  = (br_redir_i.valid && !br_redir_i.mispred) ?
-                     (br_dep_q[cdb_wb_i[c].rob_idx] & ~br_redir_i.chkpt_mask) :
-                     br_dep_q[cdb_wb_i[c].rob_idx];
-          cur_tval = cdb_wb_i[c].exc_tval;
-          upd      = 1'b1;
-        end
-      end
-    end
+    // Parallel 5-bit relative ages from h0 (all inputs from 0.0ns FFs / fast ALU/CSR!)
+    d_cur = oldest_exc_idx_q    - h0;
+    d_0   = cdb_wb_i[0].rob_idx - h0;
+    d_1   = cdb_wb_i[1].rob_idx - h0;
+    d_2   = mem_exc_pipe_idx_q  - h0;
 
-    if (disp_valid_i[0] && disp_uop_i[0].exc_valid) begin
-      if (!cur_v || rob_is_older(t0, cur_idx, h0)) begin
-        cur_v    = 1'b1;
-        cur_idx  = t0;
-        cur_dep  = disp_uop_i[0].br_dep_mask;
-        cur_tval = disp_raw_inst_i[0];
-        upd      = 1'b1;
-      end
-    end
+    cur_dep_m = br_clr ? (oldest_exc_br_dep_q            & ~br_redir_i.chkpt_mask) : oldest_exc_br_dep_q;
+    dep0_m    = br_clr ? (br_dep_q[cdb_wb_i[0].rob_idx]  & ~br_redir_i.chkpt_mask) : br_dep_q[cdb_wb_i[0].rob_idx];
+    dep1_m    = br_clr ? (br_dep_q[cdb_wb_i[1].rob_idx]  & ~br_redir_i.chkpt_mask) : br_dep_q[cdb_wb_i[1].rob_idx];
+    dep2_m    = br_clr ? (br_dep_q[mem_exc_pipe_idx_q]   & ~br_redir_i.chkpt_mask) : br_dep_q[mem_exc_pipe_idx_q];
 
-    next_exc_v    = cur_v;
-    exc_pay_we    = upd;
-    next_exc_idx  = cur_idx;
-    next_exc_dep  = cur_dep;
-    next_exc_tval = cur_tval;
+    // Level 1A: older of (cur, cdb0)
+    pick_0  = v0 && (!cur_v || (d_0 < d_cur));
+    wa_v    = cur_v || v0;
+    wa_idx  = pick_0 ? cdb_wb_i[0].rob_idx : oldest_exc_idx_q;
+    wa_d    = pick_0 ? d_0                 : d_cur;
+    wa_dep  = pick_0 ? dep0_m              : cur_dep_m;
+    wa_tval = pick_0 ? cdb_wb_i[0].exc_tval : oldest_exc_tval_q;
+
+    // Level 1B: older of (cdb1, pipelined cdb2)
+    pick_2  = v2 && (!v1 || (d_2 < d_1));
+    wb_v    = v1 || v2;
+    wb_idx  = pick_2 ? mem_exc_pipe_idx_q  : cdb_wb_i[1].rob_idx;
+    wb_d    = pick_2 ? d_2                 : d_1;
+    wb_dep  = pick_2 ? dep2_m              : dep1_m;
+    wb_tval = pick_2 ? mem_exc_pipe_tval_q : cdb_wb_i[1].exc_tval;
+
+    // Level 2: older of (wa, wb)
+    pick_b   = wb_v && (!wa_v || (wb_d < wa_d));
+    wab_v    = wa_v || wb_v;
+    wab_idx  = pick_b ? wb_idx  : wa_idx;
+    wab_dep  = pick_b ? wb_dep  : wa_dep;
+    wab_tval = pick_b ? wb_tval : wa_tval;
+
+    // Newly dispatched t0 is strictly younger than every existing ROB entry -> only taken if !wab_v!
+    next_exc_v    = wab_v || vd;
+    exc_pay_we    = wab_v || vd;
+    next_exc_idx  = wab_v ? wab_idx  : t0;
+    next_exc_dep  = wab_v ? wab_dep  : disp_uop_i[0].br_dep_mask;
+    next_exc_tval = wab_v ? wab_tval : disp_raw_inst_i[0];
   end
 
   // Next head / tail pointer computation (shared between async-reset and unreset FF blocks)
@@ -559,6 +583,7 @@ module core_rob (
       rob_free_cnt_q        <= 6'd32;
       h0_ftq_idx_q          <= {CORE_FTQ_W{1'b0}};
       oldest_exc_v_q        <= 1'b0;
+      mem_exc_pipe_v_q      <= 1'b0;
       sys_pend_q            <= 1'b0;
       trap_flush_v_q        <= 1'b0;
       trap_flush_sfence_v_q <= 1'b0;
@@ -590,8 +615,9 @@ module core_rob (
         tail_q         <= 6'd0;
         rob_free_cnt_q <= 6'd32;
         h0_ftq_idx_q   <= {CORE_FTQ_W{1'b0}};
-        oldest_exc_v_q <= 1'b0;
-        sys_pend_q     <= 1'b0;
+        oldest_exc_v_q   <= 1'b0;
+        mem_exc_pipe_v_q <= 1'b0;
+        sys_pend_q       <= 1'b0;
       end else begin
         // 1. Commit retirement
         if (do_comm0) begin
@@ -615,7 +641,8 @@ module core_rob (
           end
         end
 
-        oldest_exc_v_q <= next_exc_v;
+        oldest_exc_v_q   <= next_exc_v;
+        mem_exc_pipe_v_q <= mem_exc_in_v;
 
         // 4. ROB-head system execution handshake
         if (sys_exec_valid_i && (sys_exec_rob_idx_i == h0)) begin
@@ -684,6 +711,10 @@ module core_rob (
         oldest_exc_idx_q    <= next_exc_idx;
         oldest_exc_br_dep_q <= next_exc_dep;
         oldest_exc_tval_q   <= next_exc_tval;
+      end
+      if (mem_exc_in_v) begin
+        mem_exc_pipe_idx_q  <= cdb_wb_i[2].rob_idx;
+        mem_exc_pipe_tval_q <= cdb_wb_i[2].exc_tval;
       end
 
       if (sys_exec_valid_i && (sys_exec_rob_idx_i == h0)) begin

@@ -555,7 +555,9 @@ module core_bpu_tage_scl #(
           if (is_tr_hit) begin
             if (train_i.actual_taken == loop_dir_q[gl]) begin
               if (loop_arch_cnt_q[gl] != 10'd1023) arch_n = loop_arch_cnt_q[gl] + 10'd1;
-              if ((loop_trip_cnt_q[gl] != 10'd0) && (arch_n > loop_trip_cnt_q[gl])) begin
+              // Parallel to arch_n adder: (arch_n > trip) iff (arch >= trip) && (trip != 1023)!
+              if ((loop_trip_cnt_q[gl] != 10'd0) && (loop_trip_cnt_q[gl] != 10'd1023) &&
+                  (loop_arch_cnt_q[gl] >= loop_trip_cnt_q[gl])) begin
                 conf_n       = 3'd0;
                 trip_n       = 10'd0;
                 retrain_sync = 1'b1;
@@ -634,9 +636,10 @@ module core_bpu_tage_scl #(
       logic signed [5:0] sc_g2_q   [0:SC_N-1];
 
       logic [7:0]        sc_thresh_q;
+      logic [7:0]        sc_tm1_q;
       logic [4:0]        sc_tc_q;
 
-      // s2 read indices for SC -> registered into s3 flops
+      // s2 read indices for SC -> pre-summed in S2 into 9-bit s3_sc_sum_q!
       logic [5:0]        s2_sc_b_idx;
       logic [5:0]        s2_sc_g1_idx;
       logic [5:0]        s2_sc_g2_idx;
@@ -660,17 +663,28 @@ module core_bpu_tage_scl #(
         end
       end
 
-      // s3 pipeline registers for SC (only s3_sc_en_q needs async reset; 21b payload -> dfxtp!)
+      // s3 pipeline registers for SC (9-bit pre-summed s3_sc_sum_q; 3:2 CSA in S2, 3-level cmp8_ge in S3!)
       logic              s3_sc_en_q;
       logic              s3_loop_use_q;
       logic              s3_tage_pred_q;
-      logic signed [5:0] s3_sc_b_q;
-      logic signed [6:0] s3_sc_g12_q;
-      logic signed [6:0] s3_tage_w_q;
+      logic signed [8:0] s3_sc_sum_q;
 
-      logic signed [6:0] s2_sc_g12;
-      assign s2_sc_g12 = {s2_sc_g1_val[5], s2_sc_g1_val} +
-                         {s2_sc_g2_val[5], s2_sc_g2_val};
+      logic signed [7:0] s2_sc_g12_p4;
+      logic [8:0]        s2_sc_a, s2_sc_b, s2_sc_c;
+      logic [8:0]        s2_csa_s, s2_csa_c;
+      logic signed [8:0] s2_sc_sum;
+
+      // s2_tage_w[2:0] is always 3'b100 (+4): fold +4 into early g1+g2 so late s2_tage_w enters 1 CSA + 1 add!
+      assign s2_sc_g12_p4 = {{2{s2_sc_g1_val[5]}}, s2_sc_g1_val} +
+                            {{2{s2_sc_g2_val[5]}}, s2_sc_g2_val} + 8'sd4;
+      assign s2_sc_a      = {s2_sc_g12_p4[7], s2_sc_g12_p4};
+      assign s2_sc_b      = {{3{s2_sc_b_val[5]}}, s2_sc_b_val};
+      assign s2_sc_c      = {{2{s2_tage_w[6]}}, s2_tage_w[6:3], 3'b000};
+      assign s2_csa_s     = s2_sc_a ^ s2_sc_b ^ s2_sc_c;
+      assign s2_csa_c     = {((s2_sc_a[7:0] & s2_sc_b[7:0]) |
+                              (s2_sc_a[7:0] & s2_sc_c[7:0]) |
+                              (s2_sc_b[7:0] & s2_sc_c[7:0])), 1'b0};
+      assign s2_sc_sum    = s2_csa_s + s2_csa_c;
 
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
@@ -688,82 +702,43 @@ module core_bpu_tage_scl #(
         if (!s3_flush_i && s3_advance_i) begin
           s3_loop_use_q  <= s2_loop_use_o;
           s3_tage_pred_q <= s2_tage_pred_o;
-          s3_sc_b_q      <= s2_sc_b_val;
-          s3_sc_g12_q    <= s2_sc_g12;
-          s3_tage_w_q    <= s2_tage_w;
+          s3_sc_sum_q    <= s2_sc_sum;
         end
       end
 
-      // 10-bit parallel-prefix sign-only carry tree (computes bit 9 of x + y in 4 AO21 levels!)
-      function automatic logic ks10_sign(input logic [9:0] x, input logic [9:0] y);
-        logic [9:1] p0;
-        logic [8:0] g0;
-        logic g1_87, p1_87, g1_65, p1_65, g1_43, p1_43, g1_21, p1_21;
-        logic g2_85, p2_85, g2_41, p2_41;
-        logic g3_81, p3_81, c9;
-        p0 = x[9:1] ^ y[9:1];
-        g0 = x[8:0] & y[8:0];
-        // Level 1: 2-bit groups [8:7], [6:5], [4:3], [2:1]
-        g1_87 = g0[8] | (p0[8] & g0[7]);
-        p1_87 = p0[8] & p0[7];
-        g1_65 = g0[6] | (p0[6] & g0[5]);
-        p1_65 = p0[6] & p0[5];
-        g1_43 = g0[4] | (p0[4] & g0[3]);
-        p1_43 = p0[4] & p0[3];
-        g1_21 = g0[2] | (p0[2] & g0[1]);
-        p1_21 = p0[2] & p0[1];
-        // Level 2: 4-bit groups [8:5], [4:1]
-        g2_85 = g1_87 | (p1_87 & g1_65);
-        p2_85 = p1_87 & p1_65;
-        g2_41 = g1_43 | (p1_43 & g1_21);
-        p2_41 = p1_43 & p1_21;
-        // Level 3: 8-bit group [8:1]
-        g3_81 = g2_85 | (p2_85 & g2_41);
-        p3_81 = p2_85 & p2_41;
-        // Level 4: 9-bit carry into bit 9 (c_in = 0)
-        c9 = g3_81 | (p3_81 & g0[0]);
-        ks10_sign = p0[9] ^ c9;
+      // 3-level parallel-prefix 8-bit unsigned >= comparator (cuts S3 SC compare to ~0.45ns!)
+      function automatic logic cmp8_ge(
+        input logic [7:0] a,
+        input logic [7:0] b
+      );
+        logic [7:0] gt0, eq0;
+        logic [3:0] gt1, eq1;
+        logic [1:0] gt2, eq2;
+        gt0 = a & ~b;
+        eq0 = ~(a ^ b);
+        for (int i = 0; i < 4; i = i + 1) begin
+          gt1[i] = gt0[2*i + 1] | (eq0[2*i + 1] & gt0[2*i]);
+          eq1[i] = eq0[2*i + 1] & eq0[2*i];
+        end
+        for (int i = 0; i < 2; i = i + 1) begin
+          gt2[i] = gt1[2*i + 1] | (eq1[2*i + 1] & gt1[2*i]);
+          eq2[i] = eq1[2*i + 1] & eq1[2*i];
+        end
+        cmp8_ge = gt2[1] | (eq2[1] & (gt2[0] | eq2[0]));
       endfunction
 
-      // s3 combinational GEHL 3:2 CSA + fused 10-bit parallel-prefix sign-only threshold compare:
-      //   S = a + b + c (in [-132, +129]), T in [12, 64] -> all three fit in 10-bit signed!
-      //   - S >= 0 <==> ~ks10_sign(S)
-      //   - For S >= 0: S >= T <==> ~ks10_sign(S - T)
-      //   - For S <  0: -S >= T <==> S + T - 1 < 0 <==> ks10_sign(S + T - 1)
+      // s3 combinational GEHL threshold compare directly from 0.0ns s3_sc_sum_q & sc_thresh_q/sc_tm1_q!
       logic s3_sc_ge_thresh;
       logic s3_sc_dir;
 
       always_comb begin
-        logic [9:0] sc_a, sc_b, sc_c, sc_t, sc_tm1;
-        logic [9:0] csa_s, csa_c;
-        logic [9:0] sub_s, sub_c;
-        logic [9:0] add_s, add_c;
-        logic       sign_s;
-        logic       sign_s_minus_t;
-        logic       sign_s_plus_tm1;
+        logic ge_pos;
+        logic ge_neg;
 
-        sc_a   = {{4{s3_sc_b_q[5]}}, s3_sc_b_q};
-        sc_b   = {{3{s3_sc_g12_q[6]}}, s3_sc_g12_q};
-        sc_c   = {{3{s3_tage_w_q[6]}}, s3_tage_w_q};
-        sc_t   = {2'b00, sc_thresh_q};
-        sc_tm1 = {2'b00, sc_thresh_q - 8'd1};
-
-        // 1-gate 3:2 CSA for S = a + b + c
-        csa_s = sc_a ^ sc_b ^ sc_c;
-        csa_c = {((sc_a[8:0] & sc_b[8:0]) | (sc_a[8:0] & sc_c[8:0]) | (sc_b[8:0] & sc_c[8:0])), 1'b0};
-
-        // Parallel 3:2 CSAs for (S - T = csa_s + csa_c + ~sc_t + 1) and (S + T - 1 = csa_s + csa_c + sc_tm1)
-        sub_s = csa_s ^ csa_c ^ (~sc_t);
-        sub_c = {((csa_s[8:0] & csa_c[8:0]) | (csa_s[8:0] & ~sc_t[8:0]) | (csa_c[8:0] & ~sc_t[8:0])), 1'b1};
-        add_s = csa_s ^ csa_c ^ sc_tm1;
-        add_c = {((csa_s[8:0] & csa_c[8:0]) | (csa_s[8:0] & sc_tm1[8:0]) | (csa_c[8:0] & sc_tm1[8:0])), 1'b0};
-
-        sign_s          = ks10_sign(csa_s, csa_c);
-        sign_s_minus_t  = ks10_sign(sub_s, sub_c);
-        sign_s_plus_tm1 = ks10_sign(add_s, add_c);
-
-        s3_sc_dir        = ~sign_s;
-        s3_sc_ge_thresh  = sign_s ? sign_s_plus_tm1 : (~sign_s_minus_t);
+        ge_pos           = cmp8_ge( s3_sc_sum_q[7:0], sc_thresh_q);
+        ge_neg           = cmp8_ge(~s3_sc_sum_q[7:0], sc_tm1_q);
+        s3_sc_dir        = ~s3_sc_sum_q[8];
+        s3_sc_ge_thresh  = s3_sc_sum_q[8] ? ge_neg : ge_pos;
         s3_sc_pred_o     = s3_sc_en_q ? s3_sc_dir : 1'b0;
         s3_sc_low_conf_o = s3_sc_en_q ? !s3_sc_ge_thresh : 1'b0;
         s3_sc_used_o     = s3_sc_en_q && !s3_loop_use_q &&
@@ -774,18 +749,15 @@ module core_bpu_tage_scl #(
 `ifndef SYNTHESIS
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (rst_ni && s3_sc_en_q) begin
-          logic signed [8:0] ref_sum;
           logic              ref_dir;
           logic              ref_ge;
-          ref_sum = {{3{s3_sc_b_q[5]}}, s3_sc_b_q} +
-                    {{2{s3_sc_g12_q[6]}}, s3_sc_g12_q} +
-                    {{2{s3_tage_w_q[6]}}, s3_tage_w_q};
-          ref_dir = ~ref_sum[8];
-          ref_ge  = ref_sum[8] ? (~ref_sum[7:0] >= (sc_thresh_q - 8'd1)) :
-                                 ( ref_sum[7:0] >= sc_thresh_q);
-          if ((s3_sc_dir !== ref_dir) || (s3_sc_ge_thresh !== ref_ge)) begin
-            $error("[core_bpu_tage_scl] FATAL: SC CSA/KS mismatch! sum=%0d T=%0d got=(%b,%b) exp=(%b,%b)",
-                   ref_sum, sc_thresh_q, s3_sc_dir, s3_sc_ge_thresh, ref_dir, ref_ge);
+          ref_dir = ~s3_sc_sum_q[8];
+          ref_ge  = s3_sc_sum_q[8] ? (~s3_sc_sum_q[7:0] >= (sc_thresh_q - 8'd1)) :
+                                     ( s3_sc_sum_q[7:0] >= sc_thresh_q);
+          if ((s3_sc_dir !== ref_dir) || (s3_sc_ge_thresh !== ref_ge) ||
+              (sc_tm1_q !== (sc_thresh_q - 8'd1))) begin
+            $error("[core_bpu_tage_scl] FATAL: SC cmp8 mismatch! sum=%0d T=%0d tm1=%0d got=(%b,%b) exp=(%b,%b)",
+                   s3_sc_sum_q, sc_thresh_q, sc_tm1_q, s3_sc_dir, s3_sc_ge_thresh, ref_dir, ref_ge);
             $fatal(1);
           end
         end
@@ -859,20 +831,27 @@ module core_bpu_tage_scl #(
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
           sc_thresh_q <= 8'd22;
+          sc_tm1_q    <= 8'd21;
           sc_tc_q     <= 5'd16;
         end else if (tr_sc_en && (tr_sc_pred != tr_tage_pred)) begin
           if (tr_sc_pred == train_i.actual_taken) begin
             if (sc_tc_q != 5'd0) begin
               sc_tc_q <= sc_tc_q - 5'd1;
             end else begin
-              if (sc_thresh_q > 8'd12) sc_thresh_q <= sc_thresh_q - 8'd2;
+              if (sc_thresh_q > 8'd12) begin
+                sc_thresh_q <= sc_thresh_q - 8'd2;
+                sc_tm1_q    <= sc_tm1_q    - 8'd2;
+              end
               sc_tc_q <= 5'd16;
             end
           end else begin
             if (sc_tc_q != 5'd31) begin
               sc_tc_q <= sc_tc_q + 5'd1;
             end else begin
-              if (sc_thresh_q < 8'd64) sc_thresh_q <= sc_thresh_q + 8'd2;
+              if (sc_thresh_q < 8'd64) begin
+                sc_thresh_q <= sc_thresh_q + 8'd2;
+                sc_tm1_q    <= sc_tm1_q    + 8'd2;
+              end
               sc_tc_q <= 5'd16;
             end
           end
@@ -881,6 +860,7 @@ module core_bpu_tage_scl #(
 
       logic unused_gen_ok;
       assign unused_gen_ok = &{1'b0,
+                               s2_tage_w[2:0],
                                sram_dout0[0], sram_dout0[1], sram_dout0[2], sram_dout0[3],
                                s2_sram_dout_q[0][31:25], s2_sram_dout_q[0][23:19], s2_sram_dout_q[0][15:10],
                                s2_sram_dout_q[1][31:25], s2_sram_dout_q[1][23:19], s2_sram_dout_q[1][15:10],

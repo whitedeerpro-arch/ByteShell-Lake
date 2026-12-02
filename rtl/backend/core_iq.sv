@@ -496,41 +496,58 @@ module core_iq #(
                    a1_uop.br_dep_mask;
   end
 
-  // Next free_cnt calculation (T1-1: exact registered count + balanced popcount on br_mispred)
-  logic [DEPTH-1:0] surv_vec;
-  logic [IDX_W:0]   surv_cnt;
+  // Next free_cnt calculation: hoist late do_issue completely out of popcount & arithmetic!
+  // do_issue only ever grants an unkilled valid entry, so with_iss == no_iss + 1 identically.
+  logic [DEPTH-1:0] surv_vec_base;
+  logic [IDX_W:0]   surv_cnt_base;
+  logic [IDX_W:0]   cnt_no_iss;
+  logic [IDX_W:0]   cnt_with_iss;
   logic [IDX_W:0]   next_free_cnt;
+  logic             next_free_ge1;
+  logic             next_free_ge2;
 
   always_comb begin
+    logic [IDX_W:0] br_no_iss;
+    logic [IDX_W:0] norm_no_iss;
+    logic [IDX_W:0] enq_cnt;
+    logic           ge1_no_iss, ge1_with_iss;
+    logic           ge2_no_iss, ge2_with_iss;
+
     for (int i = 0; i < DEPTH; i = i + 1) begin
-      surv_vec[i] = valid_q[i] && !entry_killed[i] && !(do_issue && grant_oh[i]);
+      surv_vec_base[i] = valid_q[i] && !entry_killed[i];
     end
 
     if (DEPTH == 8) begin
       logic [1:0] p0, p1, p2, p3;
       logic [2:0] q0, q1;
-      p0 = {1'b0, surv_vec[0]} + {1'b0, surv_vec[1]};
-      p1 = {1'b0, surv_vec[2]} + {1'b0, surv_vec[3]};
-      p2 = {1'b0, surv_vec[4]} + {1'b0, surv_vec[5]};
-      p3 = {1'b0, surv_vec[6]} + {1'b0, surv_vec[7]};
+      p0 = {1'b0, surv_vec_base[0]} + {1'b0, surv_vec_base[1]};
+      p1 = {1'b0, surv_vec_base[2]} + {1'b0, surv_vec_base[3]};
+      p2 = {1'b0, surv_vec_base[4]} + {1'b0, surv_vec_base[5]};
+      p3 = {1'b0, surv_vec_base[6]} + {1'b0, surv_vec_base[7]};
       q0 = {1'b0, p0} + {1'b0, p1};
       q1 = {1'b0, p2} + {1'b0, p3};
-      surv_cnt = {1'b0, q0} + {1'b0, q1};
+      surv_cnt_base = {1'b0, q0} + {1'b0, q1};
     end else begin
-      surv_cnt = {(IDX_W+1){1'b0}};
+      surv_cnt_base = {(IDX_W+1){1'b0}};
       for (int i = 0; i < DEPTH; i = i + 1) begin
-        surv_cnt = surv_cnt + {{IDX_W{1'b0}}, surv_vec[i]};
+        surv_cnt_base = surv_cnt_base + {{IDX_W{1'b0}}, surv_vec_base[i]};
       end
     end
 
-    if (trap_flush_i.flush_valid) begin
-      next_free_cnt = DEPTH_U;
-    end else if (br_redir_i.valid && br_redir_i.mispred) begin
-      next_free_cnt = DEPTH_U - surv_cnt;
-    end else begin
-      next_free_cnt = free_cnt_q + {{IDX_W{1'b0}}, do_issue} -
-                      ({{IDX_W{1'b0}}, a0_v} + {{IDX_W{1'b0}}, a1_v});
-    end
+    enq_cnt      = {{IDX_W{1'b0}}, a0_v} + {{IDX_W{1'b0}}, a1_v};
+    br_no_iss    = DEPTH_U - surv_cnt_base;
+    norm_no_iss  = free_cnt_q - enq_cnt;
+    cnt_no_iss   = (br_redir_i.valid && br_redir_i.mispred) ? br_no_iss : norm_no_iss;
+    cnt_with_iss = cnt_no_iss + {{IDX_W{1'b0}}, 1'b1};
+
+    ge1_no_iss   = (cnt_no_iss   != {(IDX_W+1){1'b0}});
+    ge1_with_iss = (cnt_with_iss != {(IDX_W+1){1'b0}});
+    ge2_no_iss   = (cnt_no_iss   >= {{(IDX_W-1){1'b0}}, 2'd2});
+    ge2_with_iss = (cnt_with_iss >= {{(IDX_W-1){1'b0}}, 2'd2});
+
+    next_free_cnt = do_issue ? cnt_with_iss : cnt_no_iss;
+    next_free_ge1 = do_issue ? ge1_with_iss : ge1_no_iss;
+    next_free_ge2 = do_issue ? ge2_with_iss : ge2_no_iss;
   end
 
   // Control state registers
@@ -552,8 +569,8 @@ module core_iq #(
       free_ge2_q <= (DEPTH >= 2);
     end else begin
       free_cnt_q <= next_free_cnt;
-      free_ge1_q <= (next_free_cnt != {(IDX_W+1){1'b0}});
-      free_ge2_q <= (next_free_cnt >= {{(IDX_W-1){1'b0}}, 2'd2});
+      free_ge1_q <= next_free_ge1;
+      free_ge2_q <= next_free_ge2;
 
       for (int i = 0; i < DEPTH; i = i + 1) begin
         if (valid_q[i]) begin
