@@ -776,8 +776,8 @@ module core_memblock #(
     csr_live_i.priv, csr_live_i.mprv, csr_live_i.mpp, csr_live_i.sum, csr_live_i.mxr,
     ptw_rsp.is_data, ptw_is_store_q, ptw_rsp.pte_flags
   );
-  assign ptw_rsp_any_acc_fault  = ptw_rsp.access_fault;
-  assign ptw_rsp_any_page_fault = ptw_rsp.fault || (!ptw_rsp.access_fault && ptw_rsp_perm_fault);
+  assign ptw_rsp_any_page_fault = ptw_rsp.fault || (ptw_rsp.pte_flags[0] && ptw_rsp_perm_fault);
+  assign ptw_rsp_any_acc_fault  = ptw_rsp.access_fault && !ptw_rsp_any_page_fault;
 
   // iTLB direct response & PMA pre-filtering:
   // Only executable RAM/BootROM non-zero-superpage entries ever install into u_itlb, so
@@ -823,7 +823,8 @@ module core_memblock #(
         itlb_rsp_access_fault_o = !itlb_cam_fault && !itlb_pma_ok_cam;
       end else if (itlb_ptw_direct_hit) begin
         itlb_rsp_hit_o          = 1'b1;
-        itlb_rsp_paddr_o        = ptw_rsp_paddr;
+        // Use live itlb_req_vaddr_i[11:0] so intra-page f0_do_hi_fetch preemption never gets stale offset!
+        itlb_rsp_paddr_o        = {ptw_rsp_paddr[31:12], itlb_req_vaddr_i[11:0]};
         itlb_rsp_fault_o        = ptw_rsp_any_page_fault;
         itlb_rsp_access_fault_o = ptw_rsp_any_acc_fault ||
                                   (!ptw_rsp_any_page_fault && !itlb_pma_ok_ptw);
@@ -1250,11 +1251,17 @@ module core_memblock #(
   assign dc_wr_req_wmask   = dc_wr_wmask_q;
   assign dc_wr_req_is_amo  = dc_wr_is_amo_q;
   assign dc_wr_req_amo_op  = dc_wr_amo_op_q;
+  logic sq_drain_ram_err;
   assign ae_wr_dc_fire     = ae_wr_dc_q && dc_wr_req_ready;
   assign sq_drain_ram_fire = !dc_clean_all_busy && sq_hd_buf_valid_q && dc_wr_req_ready;
+  // Drop committed RAM store on MSHR bus error to prevent permanent SQ drain livelock!
+  assign sq_drain_ram_err  = !dc_clean_all_busy && sq_hd_buf_valid_q &&
+                             dc_mshr_done_valid && dc_mshr_done_err &&
+                             (dc_wr_paddr_q[31:5] == dc_mshr_done_line);
 
   assign sq_drain_mmio_done = mmio_busy_q && !mmio_is_load_q && mmio_req_sent_q && mmio_rsp_i.valid;
-  assign sq_drain_pop       = sq_drain_noop_pop || sq_drain_ram_fire || sq_drain_mmio_done;
+  assign sq_drain_pop       = sq_drain_noop_pop || sq_drain_ram_fire ||
+                              sq_drain_ram_err  || sq_drain_mmio_done;
 
   // FENCE.I CLEAN_ALL trigger
   assign dc_clean_all_req = (fi_state_q == FI_DRAIN_SQ) && no_committed_sq &&
@@ -1703,7 +1710,7 @@ module core_memblock #(
       // F. PTW Ownership & Store PTW Completion Control
       if (ptw_req.valid && ptw_req_ready) begin
         ptw_owner_q <= ptw_next_owner;
-      end else if (ptw_kill && !ptw_busy) begin
+      end else if (!ptw_busy) begin
         ptw_owner_q <= PTW_OWN_NONE;
       end
 
@@ -1767,7 +1774,8 @@ module core_memblock #(
       endcase
 
       // H. Unified D$ Port-0 Request Buffer Valid, Atomic Control FSM & Reservation Valid
-      if (sq_drain_ram_fire || dc_clean_all_busy || (ae_state_q != AE_IDLE) || ae_enter_wr_dc) begin
+      if (sq_drain_ram_fire || sq_drain_ram_err || dc_clean_all_busy ||
+          (ae_state_q != AE_IDLE) || ae_enter_wr_dc) begin
         sq_hd_buf_valid_q <= 1'b0;
       end else if (!sq_hd_buf_valid_q && sq_drain_ram_req) begin
         sq_hd_buf_valid_q <= 1'b1;
@@ -2271,7 +2279,7 @@ module core_memblock #(
       dc_wr_wmask_q  <= 4'hF;
       dc_wr_is_amo_q <= (ae_op_q == LSU_AMO);
       dc_wr_amo_op_q <= ae_amo_op_q;
-    end else if (!(sq_drain_ram_fire || dc_clean_all_busy || (ae_state_q != AE_IDLE)) &&
+    end else if (!(sq_drain_ram_fire || sq_drain_ram_err || dc_clean_all_busy || (ae_state_q != AE_IDLE)) &&
                  !sq_hd_buf_valid_q && sq_drain_ram_req) begin
       dc_wr_paddr_q  <= {sq_ppn_q[sq_hd], sq_vaddr_q[sq_hd][11:0]};
       dc_wr_wdata_q  <= sq_data_q[sq_hd];

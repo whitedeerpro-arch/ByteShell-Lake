@@ -44,11 +44,13 @@ module core_ftq #(
   input  logic [2:0]                          ifu_redir_cfi_type_i,
   input  logic [30:0]                         ifu_redir_target_i,
 
-  // Backend EX0 branch resolution / mispredict redirect
+  // Backend EX0 branch resolution / mispredict redirect (+ unified IFU F2 recovery outputs)
   input  br_redir_t                           br_redir_i,
   output logic [CORE_RAS_W-1:0]               br_recover_ras_tos_o,
   output logic [30:0]                         br_recover_ras_top_o,
+  output logic [30:0]                         br_recover_call_pc_o,
   output logic [CORE_BPU_META_W-1:0]          br_recover_meta_o,
+  output logic                                ftq_train_busy_o,
 
   // Global ROB-head commit flush
   input  trap_flush_t                         trap_flush_i,
@@ -108,12 +110,12 @@ module core_ftq #(
   logic [CORE_RAS_W-1:0] ftq_ras_tos_q     [0:N-1];
   logic [30:0]           ftq_ras_top_q     [0:N-1];
 
-  // Compact orthogonal split metadata (-144 dead/dup meta FFs!):
+  // Compact orthogonal split metadata (preserves meta[13:12] loop_use/loop_pred to prevent loop death spiral!):
   //   hist_meta [34:0] = meta[58:24]                 (1W: s1 only!)
-  //   s2_meta   [12:0] = {meta[60], meta[11:0]}      (meta[59]===meta[5], meta[13:12] dead)
+  //   s2_meta   [14:0] = {meta[60], meta[13:0]}      (meta[59]===meta[5])
   //   s3_meta   [ 4:0] = {meta[61], meta[18:15]}     (meta[14], meta[23:19] dead)
   logic [34:0]           ftq_hist_meta_q   [0:N-1];
-  logic [12:0]           ftq_s2_meta_q     [0:N-1];
+  logic [14:0]           ftq_s2_meta_q     [0:N-1];
   logic [4:0]            ftq_s3_meta_q     [0:N-1];
 
   // Saved commit outcomes for queued train_rd_ptr drain on double ftq_end commits
@@ -122,11 +124,11 @@ module core_ftq #(
 
   function automatic logic [CORE_BPU_META_W-1:0] pack_meta(
     input logic [34:0] hist_m,
-    input logic [12:0] s2_m,
+    input logic [14:0] s2_m,
     input logic [4:0]  s3_m
   );
-    // Reconstruct bit 59 = s2_m[5] (prov_ctr[2] === prov_pred); tie dead bits to 0
-    pack_meta = {2'b00, s3_m[4], s2_m[12], s2_m[5], hist_m, 5'd0, s3_m[3:0], 3'd0, s2_m[11:0]};
+    // Reconstruct bit 59 = s2_m[5] (prov_ctr[2] === prov_pred); preserve s2_m[13:12] loop meta!
+    pack_meta = {2'b00, s3_m[4], s2_m[14], s2_m[5], hist_m, 5'd0, s3_m[3:0], 1'b0, s2_m[13:0]};
   endfunction
 
   function automatic logic [PTR_W-1:0] wrap_idx(
@@ -160,18 +162,24 @@ module core_ftq #(
 
   assign ex0_pred_tgt_o = ftq_pred_target_q[pc_rd_idx_i[0]];
 
-  // EX0 branch recovery outputs to BPU
+  // Unified EX0 br_redir + IFU F2 ifu_redir recovery outputs to BPU (strictly mutually exclusive!)
   logic [CORE_FTQ_W-1:0] br_idx;
-  logic [30:0]           br_call_ret_pc;
+  logic [CORE_FTQ_W-1:0] rec_idx;
+  logic [1:0]            rec_off;
+  logic                  rec_rvc;
+  logic                  rec_sel_br;
 
   assign br_idx               = br_redir_i.ftq_idx;
-  assign br_call_ret_pc       = ftq_start_pc_q[br_idx] + {29'd0, br_redir_i.ftq_offset} +
-                                (br_redir_i.is_rvc ? 31'd1 : 31'd2);
-  assign br_recover_meta_o    = pack_meta(ftq_hist_meta_q[br_idx], ftq_s2_meta_q[br_idx],
-                                          ftq_s3_meta_q[br_idx]);
-  assign br_recover_ras_tos_o = ftq_ras_tos_q[br_idx];
-  assign br_recover_ras_top_o = ((br_redir_i.cfi_type == CFI_CALL) && br_redir_i.actual_taken) ?
-                                br_call_ret_pc : ftq_ras_top_q[br_idx];
+  assign rec_sel_br           = br_redir_i.valid && br_redir_i.mispred;
+  assign rec_idx              = rec_sel_br ? br_redir_i.ftq_idx    : ifu_redir_ftq_idx_i;
+  assign rec_off              = rec_sel_br ? br_redir_i.ftq_offset : ifu_redir_cfi_off_i;
+  assign rec_rvc              = rec_sel_br ? br_redir_i.is_rvc     : ifu_redir_is_rvc_i;
+  assign br_recover_meta_o    = pack_meta(ftq_hist_meta_q[rec_idx], ftq_s2_meta_q[rec_idx],
+                                          ftq_s3_meta_q[rec_idx]);
+  assign br_recover_ras_tos_o = ftq_ras_tos_q[rec_idx];
+  assign br_recover_ras_top_o = ftq_ras_top_q[rec_idx];
+  assign br_recover_call_pc_o = ftq_start_pc_q[rec_idx] + {29'd0, rec_off} +
+                                (rec_rvc ? 31'd1 : 31'd2);
 
   // ==========================================================================
   // 4. Redirect & Handshake Control Logic
@@ -238,11 +246,12 @@ module core_ftq #(
   assign ifu_next_pc_arr   = ftq_start_pc_q[ifu_idx_p1];
 
   always_comb begin
-    ifu_req_pred_o.start_pc   = ifu_head_pc_q;
-    ifu_req_pred_o.cfi_valid  = ftq_cfi_valid_q[ifu_idx];
-    ifu_req_pred_o.cfi_offset = ftq_cfi_offset_q[ifu_idx];
-    ifu_req_pred_o.cfi_is_rvc = ftq_cfi_is_rvc_q[ifu_idx];
-    ifu_req_pred_o.pred_taken = ftq_pred_taken_q[ifu_idx];
+    ifu_req_pred_o.start_pc    = ifu_head_pc_q;
+    ifu_req_pred_o.cfi_valid   = ftq_cfi_valid_q[ifu_idx];
+    ifu_req_pred_o.cfi_offset  = ftq_cfi_offset_q[ifu_idx];
+    ifu_req_pred_o.cfi_is_rvc  = ftq_cfi_is_rvc_q[ifu_idx];
+    ifu_req_pred_o.pred_taken  = ftq_pred_taken_q[ifu_idx];
+    ifu_req_pred_o.ras_top_val = ftq_ras_top_q[ifu_idx];
   end
 
   // ==========================================================================
@@ -256,7 +265,8 @@ module core_ftq #(
   logic [CORE_FTQ_W-1:0] train_rd_idx;
   bpu_train_t            train_rd_pkt;
 
-  assign train_backlog  = (train_ptr_q != comm_ptr_q);
+  assign train_backlog    = (train_ptr_q != comm_ptr_q);
+  assign ftq_train_busy_o = train_backlog;
   assign save_comm0     = comm_end0;
   assign save_comm1     = comm_end1;
   assign train_rd_idx   = train_ptr_q[CORE_FTQ_W-1:0];
@@ -367,6 +377,14 @@ module core_ftq #(
     end
   end
 
+  // Guard EX0 BRU FTQ metadata updates against OoO multi-branch clobbering & same-cycle ifu_redir:
+  // An earlier non-mispred NT branch in a 64-bit block must NEVER overwrite a taken or later CFI!
+  logic br_meta_we;
+  assign br_meta_we = !do_trap_flush && !do_ifu_redir && br_redir_i.valid &&
+                      (br_redir_i.mispred || br_redir_i.actual_taken ||
+                       (!ftq_pred_taken_q[br_idx] &&
+                        (!ftq_cfi_valid_q[br_idx] || (br_redir_i.ftq_offset >= ftq_cfi_offset_q[br_idx]))));
+
   // Payload array updates (NO async reset -> compact dfxtp_2!)
   always_ff @(posedge clk_i) begin
     // Registered 1-cycle commit training payload (gated by train_valid_q -> dfxtp!)
@@ -400,7 +418,7 @@ module core_ftq #(
     end
 
     // ftq_cfi_valid_q (unreset dfxtp: written on s1_enq before entry becomes live!)
-    if (br_redir_i.valid) begin
+    if (br_meta_we) begin
       ftq_cfi_valid_q[br_idx] <= (br_redir_i.cfi_type != CFI_NONE);
     end
     if (do_ifu_redir) begin
@@ -422,7 +440,7 @@ module core_ftq #(
       ftq_ras_tos_q[bpu_idx]    <= s1_pred_i.ras_tos;
       ftq_ras_top_q[bpu_idx]    <= s1_pred_i.ras_top_val;
       ftq_hist_meta_q[bpu_idx]  <= s1_pred_i.meta[58:24];
-      ftq_s2_meta_q[bpu_idx]    <= {s1_pred_i.meta[60], s1_pred_i.meta[11:0]};
+      ftq_s2_meta_q[bpu_idx]    <= {s1_pred_i.meta[60], s1_pred_i.meta[13:0]};
       ftq_s3_meta_q[bpu_idx]    <= {s1_pred_i.meta[61], s1_pred_i.meta[18:15]};
       ftq_cfi_offset_q[bpu_idx] <= s1_pred_i.cfi_offset;
       ftq_cfi_is_rvc_q[bpu_idx] <= s1_pred_i.cfi_is_rvc;
@@ -440,7 +458,7 @@ module core_ftq #(
 
     // Unified s2+s3 metadata & CFI writeback in s3 (when s2 override is pipelined into s3!)
     if (do_s3_upd) begin
-      ftq_s2_meta_q[s3_idx] <= {s3_pred_i.meta[60], s3_pred_i.meta[11:0]};
+      ftq_s2_meta_q[s3_idx] <= {s3_pred_i.meta[60], s3_pred_i.meta[13:0]};
       ftq_s3_meta_q[s3_idx] <= {s3_pred_i.meta[61], s3_pred_i.meta[18:15]};
       if (do_s3_ovr || s3_pred_i.cfi_valid) begin
         ftq_cfi_offset_q[s3_idx] <= s3_pred_i.cfi_offset;
@@ -459,7 +477,7 @@ module core_ftq #(
       ftq_pred_taken_q[ifu_redir_ftq_idx_i] <= (ifu_redir_cfi_type_i != CFI_NONE);
     end
 
-    if (br_redir_i.valid) begin
+    if (br_meta_we) begin
       ftq_cfi_offset_q[br_idx] <= br_redir_i.ftq_offset;
       ftq_cfi_is_rvc_q[br_idx] <= br_redir_i.is_rvc;
       ftq_cfi_type_q[br_idx]   <= br_redir_i.cfi_type;

@@ -183,3 +183,43 @@
 - **双轨天线效应签核**：
   - **轨道 1（全芯 246,494 线网 PDK 精确解析审计，[audit_grt_antennas.py](../../scripts/audit_grt_antennas.py)）**：按官方 `sky130_fd_sc_hs__nom.tlef` 厚度与 PWL 规则，无保护二极管下共有 **`4,149` 条风险线网（`1.683%`**，`met1 980 / met2 781 / met3 2,170 / met4 1,028 / met5 510`，峰值 `PAR 9,920`）；插入 **`4,149× sky130_fd_sc_hs__diode_2`**（仅占芯片面积 **`0.1383%`**）即可 **`100%` 清零违例**；
   - **轨道 2（真实 Stage-5 DRT 原生 `check_antennas` + 二极管闭环实证）**：宽通道 12T `sky130_fd_sc_hs` `core_alu`（`432.0 × 199.8 µm`、`1,183` 条真实金属线网）Pass 1 详布 `0 DRV` 并检出 **`3` 处原生天线违例**（`a_i[5]` `met1 PAR 431.34*`、`pc_i[25]` `met3 PAR 800.69*`、`pc_i[4]` `met3 PAR 701.62*`）；经 OpenDB 精准插入 **`3× sky130_fd_sc_hs__diode_2`** 并二次详布后，达成 **原生 `check_antennas = 0`（`3 -> 0`）、DRT `DRV = 0`、Magic `drc(full) = 0`、Netgen LVS = `MATCH`**！
+
+---
+
+## 8. v1.3 零新增宏预测器升级、全芯片 38 项深度排雷与 286-Bin 全设计 UVM 覆盖率台账
+
+> 唯一机器可读真源：[bpu_v13_uvm_coverage.json](../../results/catalog/bpu_v13_uvm_coverage.json)、[ifu_icache_uvm_coverage.json](../../results/catalog/ifu_icache_uvm_coverage.json)、[backend_uvm_coverage.json](../../results/catalog/backend_uvm_coverage.json)、[memblock_uvm_coverage.json](../../results/catalog/memblock_uvm_coverage.json)、[uncore_uvm_coverage.json](../../results/catalog/uncore_uvm_coverage.json)、[difftest_arch_compliance.json](../../results/catalog/difftest_arch_compliance.json)、[difftest_v1_3_linux_1m.json](../../results/catalog/difftest_v1_3_linux_1m.json)、[difftest_v1_3_linux_8m.json](../../results/catalog/difftest_v1_3_linux_8m.json)、[v1_3_sky130_hs_synth_sta.json](../../results/catalog/v1_3_sky130_hs_synth_sta.json)。
+
+### 8.1 全芯片 38 项实锤缺陷清零（14 项前端 + 24 项整片非 BPU 子系统）
+
+- **前端 14 项实锤缺陷清零**：修复 `core_decode`/`core_bru` RISC-V Table 2.1 `CFI_CALL/CFI_ICALL/CFI_RET` 识别透传缺陷（此前 RAS 从未在全芯片训练）、`core_ifu` Sub-mode 1B 跳过幽灵分支与跨行回退 2 处架构缺陷、`core_ftq` 丢失 `meta[13:12]` 与乱序非误预测 NT 分支覆盖同块 `CALL/RET` 缺陷、`core_bpu` `do_ifu_redir` 未恢复历史/RAS 与 `trap_flush` 早于 FTQ 训练排空导致 `rec_delta` 下溢、`core_bpu_ubtb` `!actual_taken` 污染 offset/type、`core_bpu_ittage` 未检 tag 更新与单态污染、`core_bpu_tage_scl` `use_alt` 漏检 `!u` / Loop 误预测死循环 / `>1023` 溢出 / SC `weak_na` 反号与冷分支假零训练、`core_sram_1rw1r_wrap` 补齐 P0W/P1R 同字冲突 `$fatal` 断言、`core_mbist_ctrl` 4-state `!==` 保护。
+- **全芯片非 BPU 子系统 24 项实锤缺陷清零（四路并行审计 + UVM 复测抓获）**：
+  - **4 CRITICAL**：`core_decode` `SFENCE.VMA` `{rs1!=0, rs2!=0}` 作用域位序与 `core_tlb` 写反；`core_csr` (+ `rv32_iss.hpp`) `mip.SEIP` RMW 读改写将外部 `irq_seip_i` 锁入 `mip_sw_q[9]` 引发永久中断风暴；`core_cpu_asic_top` `mbist_en==1` 期间未用 `cpu_rst_ni = rst_ni & ~mbist_en` 隔离 CPU 总线与清 Cache 标签；`core_icache` Refill 总线出错（`miss_err_q`）覆写 OpenRAM 后未清旧 Victim Way 有效位；
+  - **7 HIGH**：`core_rob` `do_comm1` 补 `!csr_live_i.irq_pending` 消除 `lw; j` 偶长循环永久中断饿死；`core_memblock` `itlb_ptw_direct_hit` 改用实时页内偏移 `itlb_req_vaddr_i[11:0]`；`core_csr` (+ `rv32_iss.hpp`) 修复 `minstret` 写入误 `+1` 与 `mcycle` 写低 32 位进位泄漏至 `mcycleh`；`core_bus_xbar` 补 `ram_lock_q` 守住 `ram_req_ready_i==0` Valid-Ready 稳定性；`core_plic` 修正 Threshold 不屏蔽 Claim（Spec §7）且 Complete 校验高位与 Enable（Spec §8）；`core_uart16550` 修复 `IER` 非边沿误重触发 THRE、补 `FAST_SIM_TX` 真实 PHY LSR 与 FIFO 排空边沿重触发；
+  - **8 MEDIUM + 5 LOW**：补齐 EX1 非法指令（CSR/MRET/SRET/WFI/SFENCE.VMA）零新增 FF 精确 `mtval/stval` 重建、修复 4-State VCS 早期唤醒 `32'hX` 污染、Sv32 叶子 PTE `PPN[21:20]!=0` Page Fault 优先于 Access Fault、RAM Store MSHR 错误防死锁、`pmpcfg/pmpaddr` RO-0 WARL（净省 639 颗 `dfrtp` FF）、`menvcfg/h` 与 M 态 `hpmcounter3..31/h`、`core_clint` 字节偏移/`mtime` 写进位防泄漏、`core_bus_xbar` `ARB_IC_ROM` 防背压死锁、`core_syscon` `wstrb` 校验及 `core_uart16550` RX 错误粘滞位与 `phy_rx` 优先。
+- **零新增 OpenRAM 宏预测器升级**：
+  - 4 块既有 1 KB OpenRAM 100% 紧致双槽打包为 **`4×512×16b` TAGE**（`11b tag + 1b valid + 3b ctr + 1b u`），历史长度扩至 **`{6, 16, 44, 128}`**（128b GHR + O(1) 折叠历史），99% 热写走单拍字节掩码零 RMW，256 拍 MBIST-safe 清零 FSM 省去 512 个 `tbl_valid_q` 触发器；
+  - 升级为 **5 表早读 SC**（`Early 4-way SC_Bias + G1 + G2 + IMLI + 6b SC_RAS`，其中 `arch_ras_hash_q` 寄存器化消除 `u_ras -> u_tage_scl` 组合瓶颈）；
+  - **16 项双写口 RAS**（S1 `s1_is_call/s1_is_ret/s1_call_delta` 预译旁路切断 `u_bpu -> u_ras` 关键路径）+ **IFU F2 冷 RET 快速重定向**（4 半字并行预译）+ S2 2-Way FTB 扩容（默认 `64-entry` 紧凑版，另测 `128-entry` 高性能版对照）。
+
+### 8.2 全芯片 UVM 风格随机交叉覆盖率闭环（`286 / 286 bins = 100.00%`）与标准 VCS UVM 1.2 套件
+
+| 验证域 | 覆盖率闭环 | 实跑规模与关键检查 | 标准 VCS UVM 1.2 套件 *(本机许可离线，结构已审计)* | 机器可读真源 |
+|---|---:|---|---|---|
+| **Block A (BPU + FTQ)** | **`55 / 55 (100.00%)`** | `20,740` 拍、`8,566` 提交块、`-DSIM_OPENRAM_NEGEDGE --x-initial unique`、`0` 错、`0` 冲突 | `dv/uvm/bpu/` | [bpu_v13_uvm_coverage.json](../../results/catalog/bpu_v13_uvm_coverage.json) |
+| **Block B (IFU + I$ + IBuf)** | **`52 / 52 (100.00%)`** | `13,067` 拍（11,992 拍随机风暴）、`8,140` 指令、BUG-04/冷 RET/幽灵/跨页、`-DSIM_OPENRAM_NEGEDGE`、`0` 错 | *(含于整芯 `dv/uvm/soc/`)* | [ifu_icache_uvm_coverage.json](../../results/catalog/ifu_icache_uvm_coverage.json) |
+| **Block C (Mid/Backend + CSR)** | **`64 / 64 (100.00%)`** | `33,257` 拍、`11,751` 退休指令、12 轮 64-preg 双射零泄漏证明、BUG-01/02/05/07/11/15/19/20、`0` 错 | `dv/uvm/backend/` (46/46 口审计) | [backend_uvm_coverage.json](../../results/catalog/backend_uvm_coverage.json) |
+| **Block D (MemBlock + Sv32)** | **`65 / 65 (100.00%)`** | `18,210` 拍（12,001 拍乱序 Sv32 风暴）、`1,332` 写回、`1,246` iTLB、STLF/AMO/BUG-01/06/13/14、`OPENRAM_NEGEDGE`、`0` 错 | `dv/uvm/memblock/` (53/53 口审计) | [memblock_uvm_coverage.json](../../results/catalog/memblock_uvm_coverage.json) |
+| **Block E (Uncore + Xbar)** | **`50 / 50 (100.00%)`** | `11,814` 拍、`1,007` 次 BUG-08 监测、`FAST_SIM_TX=0` 物理串口 24B 回环零丢包、BUG-08/09/10/16/17/18/22/23、`0` 错 | `dv/uvm/uncore/` (70/70 口审计) | [uncore_uvm_coverage.json](../../results/catalog/uncore_uvm_coverage.json) |
+| **整芯架构合规 (`arch_compliance_test.S`)** | **`8 / 8 套件 (100%)`** | `8,837` 拍、`2,624` 退休指令、RV32IMAC+Zicsr+Priv v1.12+Sv32+外设、默认/`OPENRAM_NEGEDGE`/`ram-lat 4` 全 `diff_err=0` | `dv/uvm/soc/` | [difftest_arch_compliance.json](../../results/catalog/difftest_arch_compliance.json) |
+| **全芯片合计** | **`286 / 286 bins (100.00%)`** | **`97,088` UVM 拍 + `84,898` DFT 拍（6/6 故障注入）+ 4 套裸机 + Linux 8M 锁步，全程 `0` 错 / `0` OpenRAM 冲突** | **5 套完整 UVM 1.2 环境** | 全部 `HYGIENE PASS` |
+
+### 8.3 全芯锁步 Diff-Test、DFT 与 SKY130A 12T Post-Synth 实测（38 项修雷后最终版）
+
+| 验证 / 综合项 | `v1.2.1` 基线 (`32-FTB`) | **`v1.3` 最终版 (`64-FTB` + 38 项修雷)** | `v1.3` 对照 (`128-FTB` 高性能) | 状态与真源 |
+|---|---:|---:|---:|---|
+| **Linux 5.0 1M 锁步** (`diff_err=0`) | `1,789,547` cyc / `IPC 0.5588` / `94.27%` / `MPKI 10.83` | **`1,722,025` cyc / `IPC 0.5807` / `97.24%` / `MPKI 5.21`** (`RET 99.97%`) | `1,705,296` cyc / `IPC 0.5864` / `97.82%` / `MPKI 4.09` (`RET 99.97%`) | PASS ([1M JSON](../../results/catalog/difftest_v1_3_linux_1m.json)) |
+| **Linux 5.0 8M 锁步** (`diff_err=0`) | `17,412,762` cyc / `IPC 0.4594` / `80.94%` / `MPKI 35.22` | **`16,109,723` cyc / `IPC 0.4966` / `89.75%` / `MPKI 18.74`** (`RET 99.65%`) | `15,502,439` cyc / `IPC 0.5160` / `91.83%` / `MPKI 14.87` (`RET 99.67%`) | PASS ([8M JSON](../../results/catalog/difftest_v1_3_linux_8m.json)) |
+| **裸机 + 架构合规 + M0 + DFT** | `iss_smoke` / `priv_sv32` / `ooo_stress` / `6/6 DFT` | **全绿**（含 `arch_compliance_test` `diff_err=0`、`test-m0`、`test-dft 6/6`、`lint-soc 0W`、`sv2v PASS`） | 同左 | PASS |
+| **SKY130A 12T `hs` Post-Synth** | `242,906` cells (`2.956 mm²`), `8` OpenRAM | **`267,182` cells (`3.2087 mm²`, `3,788` `dfrtp`), `8` OpenRAM (`0` 新宏, `0` DRC-excl)** | `286,910` cells (`3.472 mm²`), `8` OpenRAM | PASS ([STA JSON](../../results/catalog/v1_3_sky130_hs_synth_sta.json)) |
+| **3-Corner Post-Synth OpenSTA (`TT / SS / FF`)** | `188.5 / 107.1 / 288.6 MHz` (Hold MET) | **`178.3 / 99.7 / 275.8 MHz`** (**三角 Hold 全 MET**, TT TNS `-251.4 ns`) | `174.3 / 98.1 / 270.3 MHz` *(优化前)* | 24 项整片修雷零主频退化，瓶颈仍在 `u_ifu` |

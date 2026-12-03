@@ -279,7 +279,9 @@ module core_ptw (
             if (level_q && !superpage_aligned) begin
               rsp_pay_q.fault <= 1'b1;
             end else if (!decoded_ppn_fits) begin
+              // Forward final_flags so Step 5/7 Page Faults take precedence over Step 8 Access Fault!
               rsp_pay_q.access_fault <= 1'b1;
+              rsp_pay_q.pte_flags    <= final_flags;
             end else begin
               rsp_pay_q.ppn          <= pte_ppn[19:0];
               rsp_pay_q.is_superpage <= level_q;

@@ -179,6 +179,10 @@ module core_sram_1rw1r_wrap #(
 `else
       dout0_q <= mem[addr0_q];
 `endif
+    end else begin
+`ifndef SYNTHESIS
+      dout0_q <= 32'hxxxx_xxxx;
+`endif
     end
     if (!csb1_q) begin
 `ifndef SYNTHESIS
@@ -187,6 +191,10 @@ module core_sram_1rw1r_wrap #(
                    (addr1_q == sim_fault_addr)) ? sim_fault_mask : 32'd0);
 `else
       dout1_q <= mem[addr1_q];
+`endif
+    end else begin
+`ifndef SYNTHESIS
+      dout1_q <= 32'hxxxx_xxxx;
 `endif
     end
   end
@@ -235,6 +243,17 @@ module core_sram_1rw1r_wrap #(
 
   assign sram_dout0 = dout0_q;
   assign sram_dout1 = dout1_q;
+`endif
+
+`ifndef SYNTHESIS
+  // Architectural OpenRAM contract check: simultaneous P0-write + P1-read to same word is illegal!
+  always_ff @(posedge clk_i) begin
+    if (!eff_csb0 && !eff_web0 && !eff_csb1 && (eff_addr0 == eff_addr1)) begin
+      $error("[core_sram_1rw1r_wrap] FATAL: Same-word P0-write/P1-read collision! addr=0x%0h wmask=%b",
+             eff_addr0, eff_wmask0);
+      $fatal(1);
+    end
+  end
 `endif
 `endif
 

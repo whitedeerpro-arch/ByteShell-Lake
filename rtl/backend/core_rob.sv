@@ -299,7 +299,9 @@ module core_rob (
   assign take_exc = !take_irq && h0_ready && exc_valid_q[h0];
 
   assign do_comm0 = !take_irq && !take_exc && h0_ready;
+  // Suppress 2-wide commit while irq_pending so an even-length load+branch loop cannot starve take_irq!
   assign do_comm1 = do_comm0 && h1_ready &&
+                    !csr_live_i.irq_pending &&
                     !exc_valid_q[h1] &&
                     !h0_meta_q.is_serial && !h1_meta_q.is_serial &&
                     !sys_pend_q &&

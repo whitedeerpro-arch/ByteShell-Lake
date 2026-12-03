@@ -23,14 +23,16 @@ module core_clint #(
   logic        msip_q;
   logic [63:0] mtime_q;
   logic [63:0] mtimecmp_q;
-  logic [7:0]  div_cnt_q;
+  logic [15:0] div_cnt_q;
 
   assign mtime_o    = mtime_q;
   assign irq_msip_o = msip_q;
   assign irq_mtip_o = (mtime_q >= mtimecmp_q);
 
   logic [15:0] off;
-  assign off = req_i.addr[15:0];
+  logic        wr_mtime;
+  assign off      = {req_i.addr[15:2], 2'b00};
+  assign wr_mtime = req_i.valid && req_i.we && ((off == 16'hBFF8) || (off == 16'hBFFC));
 
   // 1-cycle registered MMIO response
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -38,17 +40,17 @@ module core_clint #(
       msip_q     <= 1'b0;
       mtime_q    <= 64'd0;
       mtimecmp_q <= 64'hFFFF_FFFF_FFFF_FFFF;
-      div_cnt_q  <= 8'd0;
+      div_cnt_q  <= 16'd0;
       rsp_o      <= '0;
     end else begin
-      // Free-running mtime counter
+      // Free-running mtime counter (suppressed on direct MMIO write to prevent carry leak into mtime_hi!)
       if (MTIME_DIV <= 1) begin
-        mtime_q <= mtime_q + 64'd1;
-      end else if (div_cnt_q == (MTIME_DIV[7:0] - 8'd1)) begin
-        div_cnt_q <= 8'd0;
-        mtime_q   <= mtime_q + 64'd1;
+        if (!wr_mtime) mtime_q <= mtime_q + 64'd1;
+      end else if (div_cnt_q == (MTIME_DIV[15:0] - 16'd1)) begin
+        div_cnt_q <= 16'd0;
+        if (!wr_mtime) mtime_q <= mtime_q + 64'd1;
       end else begin
-        div_cnt_q <= div_cnt_q + 8'd1;
+        div_cnt_q <= div_cnt_q + 16'd1;
       end
 
       rsp_o.valid <= req_i.valid;

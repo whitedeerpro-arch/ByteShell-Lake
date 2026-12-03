@@ -1,0 +1,30 @@
+{
+  "elf": "build/tests/arch_compliance_test.elf",
+  "pass": true,
+  "cycles": 8837,
+  "retired": 2624,
+  "ipc": 0.296933,
+  "dual_commit_cycs": 684,
+  "branches": 541,
+  "mispreds": 76,
+  "br_accuracy_pct": 85.9519,
+  "mpki": 28.9634,
+  "s2_overrides": 0,
+  "s3_overrides": 26,
+  "ifu_redirs": 172,
+  "ptw_busy_cycs": 35,
+  "ic_misses": 240,
+  "dc_misses": 40,
+  "ras_train_calls": 3,
+  "ras_train_rets": 3,
+  "cfi_ex0": {
+    "br": {"cnt": 441, "mis": 72, "mpki": 27.439},
+    "jal": {"cnt": 93, "mis": 0},
+    "call": {"cnt": 1, "mis": 0},
+    "icall": {"cnt": 2, "mis": 2, "acc_pct": 0},
+    "ret": {"cnt": 3, "mis": 1, "acc_pct": 66.6667},
+    "ind": {"cnt": 1, "mis": 1, "acc_pct": 0}
+  },
+  "shell_reached": false,
+  "diff_mismatches": 0
+}

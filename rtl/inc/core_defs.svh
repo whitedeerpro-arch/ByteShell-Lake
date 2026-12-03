@@ -64,10 +64,10 @@ localparam int CORE_ITLB_DEF      = 8;
 localparam int CORE_DTLB_DEF      = 16;
 
 // BPU Folded History & Metadata Widths (compact XiangShan-style snapshot)
-localparam int CORE_GHR_W         = 80;
+localparam int CORE_GHR_W         = 128;
 localparam int CORE_PHR_W         = 16;
-localparam int CORE_RAS_DEPTH     = 8;
-localparam int CORE_RAS_W         = 3;
+localparam int CORE_RAS_DEPTH     = 16;
+localparam int CORE_RAS_W         = 4;
 localparam int CORE_BPU_META_W    = 64;  // Compact packed TAGE-SC-L + ITTAGE + FTB train/recover meta
 
 // ============================================================================
@@ -114,7 +114,8 @@ typedef enum logic [2:0] {
   CFI_JAL    = 3'd2,
   CFI_CALL   = 3'd3,
   CFI_RET    = 3'd4,
-  CFI_IND    = 3'd5   // Non-return indirect JALR (ITTAGE target)
+  CFI_IND    = 3'd5,  // Non-return indirect JALR (ITTAGE target)
+  CFI_ICALL  = 3'd6   // Indirect JALR call (RAS push + ITTAGE target)
 } cfi_type_e;
 
 // Prediction block emitted by BPU s1/s2/s3 into FTQ
@@ -132,13 +133,14 @@ typedef struct packed {
   logic [CORE_BPU_META_W-1:0]  meta;         // TAGE provider/alt/SC/Loop/ITTAGE train info
 } bpu_pred_t;
 
-// Narrowed FTQ -> IFU fetch block request (36 bits; strips 133 bits unused by IFU)
+// Narrowed FTQ -> IFU fetch block request (67 bits: carries ras_top_val for F2 cold-RET redirect!)
 typedef struct packed {
   logic [30:0]                 start_pc;     // Halfword-aligned PC[31:1]
   logic                        cfi_valid;
   logic [1:0]                  cfi_offset;   // Halfword offset (0..3) in 64-bit fetch window
   logic                        cfi_is_rvc;
   logic                        pred_taken;
+  logic [30:0]                 ras_top_val;  // Pre-block RAS top for zero-EX0-flush cold RET!
 } ftq_ifu_req_t;
 
 // Commit-time training packet sent from FTQ -> BPU
@@ -203,14 +205,17 @@ typedef enum logic [3:0] {
 } alu_op_e;
 
 typedef enum logic [3:0] {
-  BRU_BEQ   = 4'd0,
-  BRU_BNE   = 4'd1,
-  BRU_BLT   = 4'd2,
-  BRU_BGE   = 4'd3,
-  BRU_BLTU  = 4'd4,
-  BRU_BGEU  = 4'd5,
-  BRU_JAL   = 4'd6,
-  BRU_JALR  = 4'd7
+  BRU_BEQ       = 4'd0,
+  BRU_BNE       = 4'd1,
+  BRU_BLT       = 4'd2,
+  BRU_BGE       = 4'd3,
+  BRU_BLTU      = 4'd4,
+  BRU_BGEU      = 4'd5,
+  BRU_JAL       = 4'd6,
+  BRU_JALR      = 4'd7,
+  BRU_CALL      = 4'd8,  // Direct JAL with link rd (x1/x5) -> CFI_CALL
+  BRU_JALR_CALL = 4'd9,  // Indirect JALR with link rd -> CFI_ICALL (RAS push + ITTAGE)
+  BRU_RET       = 4'd10  // Indirect JALR return (!link(rd) && link(rs1)) -> CFI_RET
 } bru_op_e;
 
 typedef enum logic [2:0] {

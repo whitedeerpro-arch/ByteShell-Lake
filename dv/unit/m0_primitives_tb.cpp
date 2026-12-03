@@ -15,6 +15,8 @@
 #include "Vcore_m0_smoke_top.h"
 #include "verilated.h"
 
+double sc_time_stamp() { return 0.0; }
+
 static void tick(Vcore_m0_smoke_top* dut) {
   dut->clk_i = 0;
   dut->eval();

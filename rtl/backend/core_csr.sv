@@ -74,11 +74,10 @@ module core_csr #(
   logic [31:0] stval_q;
   logic [31:0] satp_q;
 
-  logic [31:0] pmpcfg_q  [0:3];
-  logic [31:0] pmpaddr_q [0:15];
-
+  // Machine counters (0 implemented PMP entries -> Priv v1.12 §3.7.1 legal RO-0 WARL)
   logic [63:0] mcycle_q;
   logic [63:0] minstret_q;
+  logic        minstret_wr_pend_q; // Suppresses commit-cycle +1 after csrw minstret/h (Priv v1.12 §3.1.11)
 
   // Live MIP combining software-writable bits & hardware interrupt pins
   logic [31:0] live_mip;
@@ -232,7 +231,9 @@ module core_csr #(
         CSR_MIE:           csr_rdata_o = mie_q;
         CSR_MTVEC:         csr_rdata_o = mtvec_q;
         CSR_MCOUNTEREN:    csr_rdata_o = mcounteren_q;
+        CSR_MENVCFG:       csr_rdata_o = 32'd0;
         CSR_MSTATUSH:      csr_rdata_o = 32'd0;
+        CSR_MENVCFGH:      csr_rdata_o = 32'd0;
         CSR_MCOUNTINHIBIT: csr_rdata_o = mcountinhibit_q;
         CSR_MSCRATCH:      csr_rdata_o = mscratch_q;
         CSR_MEPC:          csr_rdata_o = mepc_q;
@@ -276,13 +277,16 @@ module core_csr #(
         end
 
         default: begin
-          if (csr_addr_i >= CSR_PMPCFG0 && csr_addr_i <= CSR_PMPCFG3) begin
-            csr_rdata_o = pmpcfg_q[csr_addr_i[1:0]];
-          end else if (csr_addr_i >= CSR_PMPADDR0 && csr_addr_i <= CSR_PMPADDR15) begin
-            csr_rdata_o = pmpaddr_q[csr_addr_i[3:0]];
+          // 0 implemented PMP entries (Priv v1.12 §3.7.1 legal read-only-zero WARL)
+          if ((csr_addr_i >= CSR_PMPCFG0 && csr_addr_i <= CSR_PMPCFG3) ||
+              (csr_addr_i >= CSR_PMPADDR0 && csr_addr_i <= CSR_PMPADDR15)) begin
+            csr_rdata_o = 32'd0;
           end else if ((csr_addr_i >= 12'h323 && csr_addr_i <= 12'h33F) ||
                        (csr_addr_i >= 12'hB03 && csr_addr_i <= 12'hB1F) ||
-                       (csr_addr_i >= 12'hB83 && csr_addr_i <= 12'hB9F)) begin
+                       (csr_addr_i >= 12'hB83 && csr_addr_i <= 12'hB9F) ||
+                       ((priv_q == PRIV_M) &&
+                        ((csr_addr_i >= 12'hC03 && csr_addr_i <= 12'hC1F) ||
+                         (csr_addr_i >= 12'hC83 && csr_addr_i <= 12'hC9F)))) begin
             csr_rdata_o = 32'd0;
           end else begin
             csr_read_ok = 1'b0;
@@ -294,47 +298,76 @@ module core_csr #(
     csr_write_ok  = !ro_csr && csr_read_ok;
     csr_illegal_o = csr_req_valid_i && ((!csr_read_ok) || (csr_do_write && !csr_write_ok));
 
-    case (csr_op_i[1:0])
-      2'b01:   csr_new_val = csr_wdata_i;
-      2'b10:   csr_new_val = csr_rdata_o | csr_wdata_i;
-      2'b11:   csr_new_val = csr_rdata_o & ~csr_wdata_i;
-      default: csr_new_val = csr_rdata_o;
-    endcase
+    // Priv v1.12 §3.1.9: CSRRS/CSRRC on mip MUST use software-writable mip_sw_q, NOT external irq_seip_i!
+    begin
+      logic [31:0] csr_rmw_base;
+      csr_rmw_base = (csr_addr_i == CSR_MIP) ? (mip_sw_q & MIP_SW_WR_MASK) : csr_rdata_o;
+      case (csr_op_i[1:0])
+        2'b01:   csr_new_val = csr_wdata_i;
+        2'b10:   csr_new_val = csr_rmw_base | csr_wdata_i;
+        2'b11:   csr_new_val = csr_rmw_base & ~csr_wdata_i;
+        default: csr_new_val = csr_rmw_base;
+      endcase
+    end
   end
+
+  logic csr_wr_en;
+  logic wr_mcycle;
+  logic wr_minstret;
+  assign csr_wr_en   = !trap_valid_i && !(mret_valid_i && !mret_illegal_o) &&
+                       !(sret_valid_i && !sret_illegal_o) && csr_do_write && !csr_illegal_o;
+  assign wr_mcycle   = csr_wr_en && ((csr_addr_i == CSR_MCYCLE)   || (csr_addr_i == CSR_MCYCLEH));
+  assign wr_minstret = csr_wr_en && ((csr_addr_i == CSR_MINSTRET) || (csr_addr_i == CSR_MINSTRETH));
 
   // Sequential CSR State Update
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      priv_q          <= PRIV_M;
-      mstatus_q       <= 32'd0;
-      medeleg_q       <= 32'd0;
-      mideleg_q       <= 32'd0;
-      mie_q           <= 32'd0;
-      mtvec_q         <= 32'd0;
-      mcounteren_q    <= 32'd0;
-      mcountinhibit_q <= 32'd0;
-      mscratch_q      <= 32'd0;
-      mepc_q          <= 32'd0;
-      mcause_q        <= 32'd0;
-      mtval_q         <= 32'd0;
-      mip_sw_q        <= 32'd0;
-      stvec_q         <= 32'd0;
-      scounteren_q    <= 32'd0;
-      sscratch_q      <= 32'd0;
-      sepc_q          <= 32'd0;
-      scause_q        <= 32'd0;
-      stval_q         <= 32'd0;
-      satp_q          <= 32'd0;
-      mcycle_q        <= 64'd0;
-      minstret_q      <= 64'd0;
-      irq_pending_q   <= 1'b0;
-      irq_cause_q     <= 4'd0;
-      irq_to_s_q      <= 1'b0;
-      for (int i = 0; i < 4; i = i + 1)  pmpcfg_q[i]  <= 32'd0;
-      for (int i = 0; i < 16; i = i + 1) pmpaddr_q[i] <= 32'd0;
+      priv_q             <= PRIV_M;
+      mstatus_q          <= 32'd0;
+      medeleg_q          <= 32'd0;
+      mideleg_q          <= 32'd0;
+      mie_q              <= 32'd0;
+      mtvec_q            <= 32'd0;
+      mcounteren_q       <= 32'd0;
+      mcountinhibit_q    <= 32'd0;
+      mscratch_q         <= 32'd0;
+      mepc_q             <= 32'd0;
+      mcause_q           <= 32'd0;
+      mtval_q            <= 32'd0;
+      mip_sw_q           <= 32'd0;
+      stvec_q            <= 32'd0;
+      scounteren_q       <= 32'd0;
+      sscratch_q         <= 32'd0;
+      sepc_q             <= 32'd0;
+      scause_q           <= 32'd0;
+      stval_q            <= 32'd0;
+      satp_q             <= 32'd0;
+      mcycle_q           <= 64'd0;
+      minstret_q         <= 64'd0;
+      minstret_wr_pend_q <= 1'b0;
+      irq_pending_q      <= 1'b0;
+      irq_cause_q        <= 4'd0;
+      irq_to_s_q         <= 1'b0;
     end else begin
-      if (!mcountinhibit_q[0]) mcycle_q   <= mcycle_q + 64'd1;
-      if (!mcountinhibit_q[2]) minstret_q <= minstret_q + {62'd0, retire_cnt_i};
+      // Priv v1.12 §3.1.11: CSR write to mcycle/minstret suppresses increment (no carry leak or +1!)
+      if (!mcountinhibit_q[0] && !wr_mcycle) begin
+        mcycle_q <= mcycle_q + 64'd1;
+      end
+
+      if (wr_minstret) begin
+        minstret_wr_pend_q <= (retire_cnt_i == 2'd0);
+      end else if (minstret_wr_pend_q) begin
+        if (trap_valid_i) begin
+          minstret_wr_pend_q <= 1'b0;
+        end else if (retire_cnt_i != 2'd0) begin
+          minstret_wr_pend_q <= 1'b0;
+          if (!mcountinhibit_q[2]) begin
+            minstret_q <= minstret_q + {62'd0, retire_cnt_i - 2'd1};
+          end
+        end
+      end else if (!mcountinhibit_q[2]) begin
+        minstret_q <= minstret_q + {62'd0, retire_cnt_i};
+      end
 
       if (trap_valid_i || mret_valid_i || sret_valid_i || csr_do_write) begin
         irq_pending_q <= 1'b0;
@@ -412,10 +445,7 @@ module core_csr #(
           CSR_SIP:           mip_sw_q[IRQ_SSI_BIT] <= mideleg_q[IRQ_SSI_BIT] ? csr_new_val[IRQ_SSI_BIT] : mip_sw_q[IRQ_SSI_BIT];
           CSR_SATP:          satp_q          <= csr_new_val;
           default: begin
-            if (csr_addr_i >= CSR_PMPCFG0 && csr_addr_i <= CSR_PMPCFG3)
-              pmpcfg_q[csr_addr_i[1:0]] <= csr_new_val;
-            else if (csr_addr_i >= CSR_PMPADDR0 && csr_addr_i <= CSR_PMPADDR15)
-              pmpaddr_q[csr_addr_i[3:0]] <= csr_new_val;
+            // PMP / HPM / menvcfg / senvcfg are read-only-zero WARL
           end
         endcase
       end

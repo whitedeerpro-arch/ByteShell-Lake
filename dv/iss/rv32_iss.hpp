@@ -554,7 +554,9 @@ class Rv32Iss {
       case 0x304: val = mie; return true;
       case 0x305: val = mtvec; return true;
       case 0x306: val = mcounteren; return true;
+      case 0x30A: val = 0; return true;  // menvcfg (Priv v1.12 RW-0 WARL)
       case 0x310: val = mstatush; return true;
+      case 0x31A: val = 0; return true;  // menvcfgh (Priv v1.12 RW-0 WARL)
       case 0x320: val = mcountinhibit; return true;
       case 0x340: val = mscratch; return true;
       case 0x341: val = mepc; return true;
@@ -589,11 +591,15 @@ class Rv32Iss {
         if (priv == PRIV_U && !((scounteren >> 2) & 1u)) return false;
         val = (addr == 0xC02) ? uint32_t(minstret) : uint32_t(minstret >> 32); return true;
       default:
-        if (addr >= 0x3A0 && addr <= 0x3A3) { val = pmpcfg[addr - 0x3A0]; return true; }
-        if (addr >= 0x3B0 && addr <= 0x3BF) { val = pmpaddr[addr - 0x3B0]; return true; }
+        // 0 implemented PMP entries (Priv v1.12 §3.7.1 read-only-zero WARL)
+        if (addr >= 0x3A0 && addr <= 0x3A3) { val = 0; return true; }
+        if (addr >= 0x3B0 && addr <= 0x3BF) { val = 0; return true; }
         if (addr >= 0x323 && addr <= 0x33F) { val = 0; return true; }  // mhpmevent
         if (addr >= 0xB03 && addr <= 0xB1F) { val = 0; return true; }  // mhpmcounter
         if (addr >= 0xB83 && addr <= 0xB9F) { val = 0; return true; }  // mhpmcounterh
+        if (priv == PRIV_M && ((addr >= 0xC03 && addr <= 0xC1F) || (addr >= 0xC83 && addr <= 0xC9F))) {
+          val = 0; return true;  // hpmcounter/h in M-mode
+        }
         return false;
     }
   }
@@ -616,7 +622,9 @@ class Rv32Iss {
       case 0x304: mie = val & 0x00000AAAu; return true;
       case 0x305: mtvec = val & ~2u; return true;
       case 0x306: mcounteren = val & 7u; return true;
+      case 0x30A: return true;  // menvcfg WARL
       case 0x310: mstatush = 0; return true;
+      case 0x31A: return true;  // menvcfgh WARL
       case 0x320: mcountinhibit = val & 5u; return true;
       case 0x340: mscratch = val; return true;
       case 0x341: mepc = val & ~(enable_rvc ? 1u : 3u); return true;
@@ -639,8 +647,8 @@ class Rv32Iss {
       case 0x144: mip = (mip & ~(0x2u & mideleg)) | (val & 0x2u & mideleg); return true;  // Only SSIP writable via sip
       case 0x180: satp = val; return true;
       default:
-        if (addr >= 0x3A0 && addr <= 0x3A3) { pmpcfg[addr - 0x3A0] = val; return true; }
-        if (addr >= 0x3B0 && addr <= 0x3BF) { pmpaddr[addr - 0x3B0] = val; return true; }
+        if (addr >= 0x3A0 && addr <= 0x3A3) return true;  // 0-PMP WARL
+        if (addr >= 0x3B0 && addr <= 0x3BF) return true;  // 0-PMP WARL
         if (addr >= 0x323 && addr <= 0x33F) return true;
         if (addr >= 0xB03 && addr <= 0xB1F) return true;
         if (addr >= 0xB83 && addr <= 0xB9F) return true;
@@ -990,11 +998,20 @@ class Rv32Iss {
           uint32_t oldv = 0;
           if (!csr_read(csr_addr, oldv)) return illegal();
           bool do_write = ((f3 & 3u) == 1u) || (rs1 != 0);
+          bool wrote_minstret = false;
           if (do_write) {
-            uint32_t newv = ((f3 & 3u) == 1u) ? src : ((f3 & 3u) == 2u) ? (oldv | src) : (oldv & ~src);
+            // Priv v1.12 §3.1.9: RMW on mip uses software-writable mip only (excludes irq_seip pin)
+            uint32_t rmw_base = (csr_addr == 0x344u) ? (mip & 0x222u) : oldv;
+            uint32_t newv = ((f3 & 3u) == 1u) ? src : ((f3 & 3u) == 2u) ? (rmw_base | src) : (rmw_base & ~src);
             if (!csr_write(csr_addr, newv)) return illegal();
+            if (csr_addr == 0xB02u || csr_addr == 0xB82u) wrote_minstret = true;
           }
           write_rd(oldv);
+          if (wrote_minstret) {
+            rec.pc_wdata = next_pc;
+            pc = next_pc;
+            return rec;
+          }
         } else {
           return illegal();
         }

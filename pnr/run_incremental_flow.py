@@ -2155,6 +2155,16 @@ def write_sdc(
         ]
         if has_rst:
             lines.append("set_false_path -from [get_ports rst_ni]")
+            # Functional-mode quasi-static DFT core reset isolation (cpu_rst_ni = rst_ni & ~mbist_en):
+            # held 1 in functional mode (toggles only on JTAG MBIST entry/exit; buffered in PnR).
+            lines += [
+                "set cpu_rst_pins [get_pins -quiet u_cpu/*/RESET_B]",
+                "if {[llength $cpu_rst_pins] > 0} {",
+                "  set cpu_rst_net [get_nets -of_objects [lindex $cpu_rst_pins 0]]",
+                "  set cpu_rst_drv [get_pins -quiet -of_objects $cpu_rst_net -filter {direction==output}]",
+                "  if {[llength $cpu_rst_drv] > 0} { set_case_analysis 1 $cpu_rst_drv }",
+                "}",
+            ]
         if has_jtag_tck:
             main_grp = "{clk vclk}" if post_route else "{clk}"
             lines += [

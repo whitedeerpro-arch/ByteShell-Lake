@@ -68,6 +68,7 @@ module core_bus_xbar (
 
   arb_state_e arb_q;
   logic       rr_prio_dc_q; // 1 = prefer D$ next, 0 = prefer I$ next
+  logic [1:0] ram_lock_q;   // 2'd0 = unlocked, 2'd1 = locked DC, 2'd2 = locked IC (valid-ready stability!)
 
   wire ic_is_rom = (ic_req_i.addr >= SOC_BOOTROM_BASE) && (ic_req_i.addr <= SOC_BOOTROM_END);
   wire ic_is_ram = (ic_req_i.addr >= SOC_RAM_BASE)     && (ic_req_i.addr <= SOC_RAM_END);
@@ -85,7 +86,13 @@ module core_bus_xbar (
     case (arb_q)
       ARB_IDLE: begin
         logic pick_dc, pick_ic;
-        if (ic_req_i.valid && dc_req_i.valid) begin
+        if (ram_lock_q == 2'd1) begin
+          pick_dc = dc_req_i.valid;
+          pick_ic = 1'b0;
+        end else if (ram_lock_q == 2'd2) begin
+          pick_dc = 1'b0;
+          pick_ic = ic_req_i.valid;
+        end else if (ic_req_i.valid && dc_req_i.valid) begin
           pick_dc = rr_prio_dc_q;
           pick_ic = !rr_prio_dc_q;
         end else begin
@@ -115,7 +122,8 @@ module core_bus_xbar (
       end
 
       ARB_IC_ROM: begin
-        ic_rsp_o.valid = rom_ic_rsp_valid_i;
+        // core_bootrom responds deterministically in 1 cycle & holds rdata steady until next req
+        ic_rsp_o.valid = 1'b1;
         ic_rsp_o.rdata = {rom_ic_rsp_rdata_i, rom_ic_rsp_rdata_i};
         ic_rsp_o.rlast = 1'b1;
         ic_rsp_o.err   = 1'b0;
@@ -147,11 +155,13 @@ module core_bus_xbar (
     if (!rst_ni) begin
       arb_q        <= ARB_IDLE;
       rr_prio_dc_q <= 1'b1;
+      ram_lock_q   <= 2'd0;
     end else begin
       case (arb_q)
         ARB_IDLE: begin
           if (dc_req_i.valid && dc_req_ready_o) begin
             rr_prio_dc_q <= 1'b0;
+            ram_lock_q   <= 2'd0;
             if (dc_req_i.we) begin
               if (dc_req_i.burst && !dc_req_i.wlast) arb_q <= ARB_DC_W;
               else                                   arb_q <= ARB_IDLE;
@@ -160,9 +170,20 @@ module core_bus_xbar (
             end
           end else if (ic_req_i.valid && ic_req_ready_o) begin
             rr_prio_dc_q <= 1'b1;
+            ram_lock_q   <= 2'd0;
             if (ic_is_ram)      arb_q <= ARB_IC_RAM;
             else if (ic_is_rom) arb_q <= ARB_IC_ROM;
             else                arb_q <= ARB_IC_ERR;
+          end else if (ram_req_o.valid && !ram_req_ready_i) begin
+            // Lock winning master onto ram_req_o until handshake completes
+            if (ram_lock_q == 2'd0) begin
+              if (ic_req_i.valid && dc_req_i.valid)
+                ram_lock_q <= rr_prio_dc_q ? 2'd1 : 2'd2;
+              else
+                ram_lock_q <= dc_req_i.valid ? 2'd1 : 2'd2;
+            end
+          end else begin
+            ram_lock_q <= 2'd0;
           end
         end
 
@@ -173,7 +194,7 @@ module core_bus_xbar (
         end
 
         ARB_IC_ROM: begin
-          if (rom_ic_rsp_valid_i && ic_rsp_ready_i) begin
+          if (ic_rsp_ready_i) begin
             arb_q <= ARB_IDLE;
           end
         end

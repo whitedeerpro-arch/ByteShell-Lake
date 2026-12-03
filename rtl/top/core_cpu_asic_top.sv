@@ -123,6 +123,12 @@ module core_cpu_asic_top #(
     .mbist_rdata_i      (mbist_rdata)
   );
 
+  // Hold CPU core cleanly in reset throughout MBIST (mbist_en is a clk_i-domain flop in u_mbist_ctrl):
+  // prevents rogue bus requests during MBIST & wipes cache valid/dirty tags before functional release
+  // while leaving OpenRAM wrappers (no rst_ni) and u_mbist_ctrl/u_jtag_tap status intact!
+  logic cpu_rst_ni;
+  assign cpu_rst_ni = rst_ni & ~mbist_en;
+
   core_cpu_top #(
     .BPU_PROFILE  (BPU_PROFILE),
     .ITLB_ENTRIES (ITLB_ENTRIES),
@@ -131,7 +137,7 @@ module core_cpu_asic_top #(
     .RESET_PC     (RESET_PC)
   ) u_cpu (
     .clk_i            (clk_i),
-    .rst_ni           (rst_ni),
+    .rst_ni           (cpu_rst_ni),
     .mtime_i          (mtime_i),
     .irq_msip_i       (irq_msip_i),
     .irq_mtip_i       (irq_mtip_i),

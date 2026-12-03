@@ -25,7 +25,7 @@ module core_syscon (
       rsp_o.valid <= req_i.valid;
       rsp_o.err   <= 1'b0;
       rsp_o.rdata <= {exit_code_o, 15'd0, halt_o};
-      if (req_i.valid && req_i.we && (req_i.addr[11:0] == 12'h000)) begin
+      if (req_i.valid && req_i.we && (req_i.addr[11:0] == 12'h000) && (req_i.wstrb[1:0] == 2'b11)) begin
         if (req_i.wdata[15:0] == 16'h5555) begin
           halt_o      <= 1'b1;
           exit_code_o <= 16'd0;

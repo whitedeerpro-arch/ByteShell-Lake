@@ -492,7 +492,12 @@ module core_mbist_ctrl #(
     macro_active[7:4] = (BPU_PROFILE != 0) ? {4{~p2_chk_addr_q[8]}} : 4'b0000;
 
     for (int m = 0; m < 8; m = m + 1) begin
+`ifndef SYNTHESIS
+      // 4-state safe compare: any X/Z bit on SRAM readback MUST flag MBIST failure!
+      mismatch_vec[m] = p2_chk_v_q && macro_active[m] && (mbist_rdata_i[m] !== p2_exp_data);
+`else
       mismatch_vec[m] = p2_chk_v_q && macro_active[m] && (mbist_rdata_i[m] != p2_exp_data);
+`endif
     end
   end
 

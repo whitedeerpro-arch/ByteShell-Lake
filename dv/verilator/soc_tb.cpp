@@ -286,6 +286,13 @@ int main(int argc, char** argv) {
   uint64_t ptw_busy_cycs = 0;
   uint64_t ic_misses = 0;
   uint64_t dc_misses = 0;
+  // Per-CFI-type telemetry: 0=NONE, 1=BR, 2=JAL, 3=CALL, 4=RET, 5=IND, 6=ICALL
+  uint64_t ex0_cfi_cnt[8] = {};
+  uint64_t ex0_cfi_mis[8] = {};
+  uint64_t tr_cfi_cnt[8]  = {};
+  uint64_t tr_cfi_mis[8]  = {};
+  uint64_t ras_tr_calls = 0;
+  uint64_t ras_tr_rets  = 0;
   uint64_t last_progress_cyc = 0;
   uint32_t last_pc = 0;
   uint64_t diff_mismatches = 0;
@@ -406,6 +413,18 @@ int main(int argc, char** argv) {
     if (pevt & 0x20) ptw_busy_cycs++;
     if (pevt & 0x40) ic_misses++;
     if (pevt & 0x80) dc_misses++;
+    if (dut->obs_br_valid_o) {
+      uint8_t ct = dut->obs_br_cfi_type_o & 7u;
+      ex0_cfi_cnt[ct]++;
+      if (dut->obs_br_mispred_o) ex0_cfi_mis[ct]++;
+    }
+    if (dut->obs_tr_valid_o && dut->obs_tr_cfi_valid_o) {
+      uint8_t ct = dut->obs_tr_cfi_type_o & 7u;
+      tr_cfi_cnt[ct]++;
+      if (dut->obs_tr_mispred_o) tr_cfi_mis[ct]++;
+    }
+    if (dut->obs_ras_tr_call_o) ras_tr_calls++;
+    if (dut->obs_ras_tr_ret_o)  ras_tr_rets++;
 
     RtlRvfi r0{
       bool(dut->rvfi0_valid_o), dut->rvfi0_order_o, dut->rvfi0_insn_o,
@@ -582,6 +601,32 @@ int main(int argc, char** argv) {
       unsigned(dut->sys_exit_code_o),
       static_cast<unsigned long long>(diff_mismatches));
 
+  auto cfi_acc = [](uint64_t n, uint64_t m) -> double {
+    return (n > 0) ? (100.0 * double(n - m) / double(n)) : 100.0;
+  };
+  auto cfi_mpki = [&](uint64_t m) -> double {
+    return (retired > 0) ? (1000.0 * double(m) / double(retired)) : 0.0;
+  };
+  std::fprintf(stderr,
+      "         [CFI EX0] BR=%llu(mis=%llu, %.2f%%, MPKI=%.2f) JAL=%llu(mis=%llu) "
+      "CALL=%llu(mis=%llu) ICALL=%llu(mis=%llu, %.2f%%) RET=%llu(mis=%llu, %.2f%%) IND=%llu(mis=%llu, %.2f%%)\n"
+      "         [RAS TRN] arch_calls=%llu arch_rets=%llu | [COMMIT] BR=%llu(mis=%llu, MPKI=%.2f) RET=%llu(mis=%llu, %.2f%%)\n",
+      static_cast<unsigned long long>(ex0_cfi_cnt[1]), static_cast<unsigned long long>(ex0_cfi_mis[1]),
+      cfi_acc(ex0_cfi_cnt[1], ex0_cfi_mis[1]), cfi_mpki(ex0_cfi_mis[1]),
+      static_cast<unsigned long long>(ex0_cfi_cnt[2]), static_cast<unsigned long long>(ex0_cfi_mis[2]),
+      static_cast<unsigned long long>(ex0_cfi_cnt[3]), static_cast<unsigned long long>(ex0_cfi_mis[3]),
+      static_cast<unsigned long long>(ex0_cfi_cnt[6]), static_cast<unsigned long long>(ex0_cfi_mis[6]),
+      cfi_acc(ex0_cfi_cnt[6], ex0_cfi_mis[6]),
+      static_cast<unsigned long long>(ex0_cfi_cnt[4]), static_cast<unsigned long long>(ex0_cfi_mis[4]),
+      cfi_acc(ex0_cfi_cnt[4], ex0_cfi_mis[4]),
+      static_cast<unsigned long long>(ex0_cfi_cnt[5]), static_cast<unsigned long long>(ex0_cfi_mis[5]),
+      cfi_acc(ex0_cfi_cnt[5], ex0_cfi_mis[5]),
+      static_cast<unsigned long long>(ras_tr_calls), static_cast<unsigned long long>(ras_tr_rets),
+      static_cast<unsigned long long>(tr_cfi_cnt[1]), static_cast<unsigned long long>(tr_cfi_mis[1]),
+      cfi_mpki(tr_cfi_mis[1]),
+      static_cast<unsigned long long>(tr_cfi_cnt[4]), static_cast<unsigned long long>(tr_cfi_mis[4]),
+      cfi_acc(tr_cfi_cnt[4], tr_cfi_mis[4]));
+
   if (!cfg.stats_json.empty()) {
     std::ofstream jf(cfg.stats_json);
     jf << "{\n"
@@ -601,6 +646,16 @@ int main(int argc, char** argv) {
        << "  \"ptw_busy_cycs\": " << ptw_busy_cycs << ",\n"
        << "  \"ic_misses\": " << ic_misses << ",\n"
        << "  \"dc_misses\": " << dc_misses << ",\n"
+       << "  \"ras_train_calls\": " << ras_tr_calls << ",\n"
+       << "  \"ras_train_rets\": " << ras_tr_rets << ",\n"
+       << "  \"cfi_ex0\": {\n"
+       << "    \"br\": {\"cnt\": " << ex0_cfi_cnt[1] << ", \"mis\": " << ex0_cfi_mis[1] << ", \"mpki\": " << cfi_mpki(ex0_cfi_mis[1]) << "},\n"
+       << "    \"jal\": {\"cnt\": " << ex0_cfi_cnt[2] << ", \"mis\": " << ex0_cfi_mis[2] << "},\n"
+       << "    \"call\": {\"cnt\": " << ex0_cfi_cnt[3] << ", \"mis\": " << ex0_cfi_mis[3] << "},\n"
+       << "    \"icall\": {\"cnt\": " << ex0_cfi_cnt[6] << ", \"mis\": " << ex0_cfi_mis[6] << ", \"acc_pct\": " << cfi_acc(ex0_cfi_cnt[6], ex0_cfi_mis[6]) << "},\n"
+       << "    \"ret\": {\"cnt\": " << ex0_cfi_cnt[4] << ", \"mis\": " << ex0_cfi_mis[4] << ", \"acc_pct\": " << cfi_acc(ex0_cfi_cnt[4], ex0_cfi_mis[4]) << "},\n"
+       << "    \"ind\": {\"cnt\": " << ex0_cfi_cnt[5] << ", \"mis\": " << ex0_cfi_mis[5] << ", \"acc_pct\": " << cfi_acc(ex0_cfi_cnt[5], ex0_cfi_mis[5]) << "}\n"
+       << "  },\n"
        << "  \"shell_reached\": " << (shell_reached ? "true" : "false") << ",\n"
        << "  \"diff_mismatches\": " << diff_mismatches << "\n"
        << "}\n";

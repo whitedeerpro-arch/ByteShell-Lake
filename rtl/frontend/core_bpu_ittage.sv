@@ -69,7 +69,7 @@ module core_bpu_ittage #(
       logic [30:0] s3_tgt_q;
 
       assign tr_ind         = train_i.valid && train_i.cfi_valid && train_i.actual_taken &&
-                              (train_i.cfi_type == CFI_IND);
+                              ((train_i.cfi_type == CFI_IND) || (train_i.cfi_type == CFI_ICALL));
       assign tr_prov        = train_i.meta[61] ? train_i.meta[18:17] : 2'd0;
       assign do_scrub_pulse = tr_ind && (it_scrub_cnt_q == 8'hFF);
 
@@ -81,7 +81,8 @@ module core_bpu_ittage #(
 
         tr_alloc_en = 3'b000;
         tr_clr_u    = 3'b000;
-        if (tr_ind && (train_i.mispredicted || (tr_prov == 2'd0)) && (tr_prov < 2'd3)) begin
+        // Allocate ONLY on mispredicted indirect jumps (prevents monomorphic FTB hits polluting 3x32 ITTAGE!)
+        if (tr_ind && train_i.mispredicted && (tr_prov < 2'd3)) begin
           logic found_free;
           found_free = 1'b0;
           for (int k = 0; k < 3; k = k + 1) begin
@@ -168,9 +169,9 @@ module core_bpu_ittage #(
         assign tr_valid_at_tr[gt]    = tbl_valid_q[w_idx];
         assign tr_u_at_tr[gt]        = tbl_u_q[w_idx];
         assign w_ctr_cur             = tbl_ctr_q[w_idx];
-        // T2-2: eliminate 3x (32:1 x 31b) commit read muxes + 3x 31b comparators (~-38 kum2)!
+        // Verify valid+tag before mutating provider entry (prevents aliasing target corruption & VCS X-prop!)
         assign w_tgt_eq              = !train_i.mispredicted;
-        assign w_prov_hit            = tr_prov_sel[gt];
+        assign w_prov_hit            = tr_prov_sel[gt] && tbl_valid_q[w_idx] && (tbl_tag_q[w_idx] == w_tag);
         assign w_alloc               = tr_alloc_en[gt];
         assign w_clru                = tr_clr_u[gt];
 
@@ -189,7 +190,7 @@ module core_bpu_ittage #(
             if (w_prov_hit) begin
               if (w_tgt_eq) begin
                 tbl_u_q[w_idx] <= 1'b1;
-              end else if (w_ctr_cur != 2'd0) begin
+              end else begin
                 tbl_u_q[w_idx] <= 1'b0;
               end
             end

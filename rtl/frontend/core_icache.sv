@@ -487,12 +487,19 @@ module core_icache (
             write_hi_q <= 1'b0;
             if (refill_last_q) begin
               state_q <= IC_LOOKUP;
-              // Install cache line if bus had no error and no FENCE.I invalidated it
+              // Install cache line if bus had no error and no FENCE.I invalidated it;
+              // on miss_err_q, explicitly invalidate victim way whose OpenRAM was overwritten!
               if (!miss_err_q && !fencei_pend_q && !fencei_trigger) begin
                 if (!miss_way_q) begin
                   valid_way0_q[miss_set] <= 1'b1;
                 end else begin
                   valid_way1_q[miss_set] <= 1'b1;
+                end
+              end else if (miss_err_q) begin
+                if (!miss_way_q) begin
+                  valid_way0_q[miss_set] <= 1'b0;
+                end else begin
+                  valid_way1_q[miss_set] <= 1'b0;
                 end
               end
               if (fencei_pend_q || fencei_trigger) begin

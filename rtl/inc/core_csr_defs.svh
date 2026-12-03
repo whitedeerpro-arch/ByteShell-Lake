@@ -49,7 +49,9 @@ localparam logic [11:0] CSR_MIDELEG       = 12'h303;
 localparam logic [11:0] CSR_MIE           = 12'h304;
 localparam logic [11:0] CSR_MTVEC         = 12'h305;
 localparam logic [11:0] CSR_MCOUNTEREN    = 12'h306;
+localparam logic [11:0] CSR_MENVCFG       = 12'h30A;
 localparam logic [11:0] CSR_MSTATUSH      = 12'h310;
+localparam logic [11:0] CSR_MENVCFGH      = 12'h31A;
 
 localparam logic [11:0] CSR_MCOUNTINHIBIT = 12'h320;
 localparam logic [11:0] CSR_MSCRATCH      = 12'h340;

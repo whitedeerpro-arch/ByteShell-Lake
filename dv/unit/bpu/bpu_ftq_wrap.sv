@@ -93,7 +93,9 @@ module bpu_ftq_wrap #(
 
   logic [CORE_RAS_W-1:0]       br_recover_ras_tos;
   logic [30:0]                 br_recover_ras_top;
+  logic [30:0]                 br_recover_call_pc;
   logic [CORE_BPU_META_W-1:0]  br_recover_meta;
+  logic                        ftq_train_busy;
   bpu_train_t                  train_pkt;
 
   br_redir_t                   br_redir;
@@ -133,10 +135,13 @@ module bpu_ftq_wrap #(
     .s3_pred_o            (s3_pred),
     .ifu_redir_valid_i    (ifu_redir_valid_i),
     .ifu_redir_pc_i       (ifu_redir_pc_i),
+    .ifu_redir_cfi_type_i (ifu_redir_cfi_type_i),
     .br_redir_i           (br_redir),
     .br_recover_ras_tos_i (br_recover_ras_tos),
     .br_recover_ras_top_i (br_recover_ras_top),
+    .br_recover_call_pc_i (br_recover_call_pc),
     .br_recover_meta_i    (br_recover_meta),
+    .ftq_train_busy_i     (ftq_train_busy),
     .trap_flush_i         (trap_flush),
     .train_i              (train_pkt),
     .mbist_en_i           (1'b0),
@@ -175,7 +180,9 @@ module bpu_ftq_wrap #(
     .br_redir_i           (br_redir),
     .br_recover_ras_tos_o (br_recover_ras_tos),
     .br_recover_ras_top_o (br_recover_ras_top),
+    .br_recover_call_pc_o (br_recover_call_pc),
     .br_recover_meta_o    (br_recover_meta),
+    .ftq_train_busy_o     (ftq_train_busy),
     .trap_flush_i         (trap_flush),
     .pc_rd_idx_i          (pc_rd_idx_i),
     .pc_rd_start_o        (pc_rd_start_o),
@@ -197,7 +204,7 @@ module bpu_ftq_wrap #(
   assign ifu_req_pred_taken_o  = ifu_req_pred.pred_taken;
   assign ifu_req_pred_target_o = 31'd0;
   assign ifu_req_ras_tos_o     = {CORE_RAS_W{1'b0}};
-  assign ifu_req_ras_top_val_o = 31'd0;
+  assign ifu_req_ras_top_val_o = ifu_req_pred.ras_top_val;
   assign ifu_req_meta_o        = {CORE_BPU_META_W{1'b0}};
 
   assign obs_ftq_ready_o       = ftq_ready;

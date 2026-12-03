@@ -9,7 +9,9 @@
 `timescale 1ns/1ps
 `include "core_mem_defs.svh"
 
-module core_uart16550 (
+module core_uart16550 #(
+  parameter bit FAST_SIM_TX = 1'b1  // 1: instant THRE/TEMT for fast Verilator Linux console; 0: real PHY TX LSR
+) (
   input  logic       clk_i,
   input  logic       rst_ni,
 
@@ -39,6 +41,9 @@ module core_uart16550 (
   logic [7:0]  dll_q;
   logic [7:0]  dlm_q;
   logic        thre_irq_pend_q;
+  logic        lsr_oe_q;
+  logic        lsr_pe_q;
+  logic        lsr_fe_q;
 
   wire dlab = lcr_q[7];
 
@@ -147,10 +152,10 @@ module core_uart16550 (
     .o_rx_idle        (phy_rx_idle)
   );
 
-  // Mux RX FIFO input between fast-sim injection and physical RX pin
-  assign rx_push_v      = sim_rx_valid_i || phy_rx_valid;
-  assign rx_push_d      = sim_rx_valid_i ? sim_rx_byte_i : phy_rx_data;
-  assign sim_rx_ready_o = rx_push_r;
+  // Mux RX FIFO input: prioritize non-backpressurable physical RX pin over sim_rx
+  assign rx_push_v      = phy_rx_valid || sim_rx_valid_i;
+  assign rx_push_d      = phy_rx_valid ? phy_rx_data : sim_rx_byte_i;
+  assign sim_rx_ready_o = rx_push_r && !phy_rx_valid;
 
   // Byte-offset decode (supports both 1-byte and 4-byte register stride; standard virt uses 1-byte)
   logic [2:0] reg_idx;
@@ -193,8 +198,12 @@ module core_uart16550 (
     else                      iir_val = 8'hC1; // No interrupt pending
   end
 
-  // LSR: bit0=DR, bit5=THRE (ready for TX byte), bit6=TEMT
-  assign lsr_val = {1'b0, 1'b1, 1'b1, 4'b0000, rx_pop_v};
+  // LSR: bit0=DR, bit1=OE, bit2=PE, bit3=FE, bit5=THRE, bit6=TEMT
+  logic lsr_thre;
+  logic lsr_temt;
+  assign lsr_thre = FAST_SIM_TX ? 1'b1 : tx_push_r;
+  assign lsr_temt = FAST_SIM_TX ? 1'b1 : (!tx_pop_v && phy_tx_idle);
+  assign lsr_val  = {1'b0, lsr_temt, lsr_thre, 1'b0, lsr_fe_q, lsr_pe_q, lsr_oe_q, rx_pop_v};
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -205,24 +214,38 @@ module core_uart16550 (
       dll_q           <= 8'd1;
       dlm_q           <= 8'd0;
       thre_irq_pend_q <= 1'b1;
+      lsr_oe_q        <= 1'b0;
+      lsr_pe_q        <= 1'b0;
+      lsr_fe_q        <= 1'b0;
       rsp_o           <= '0;
     end else begin
       rsp_o.valid <= req_i.valid;
       rsp_o.err   <= 1'b0;
       rsp_o.rdata <= 32'd0;
 
+      // Sticky RX error flags (cleared on LSR read below)
+      if (rx_push_v && !rx_push_r) lsr_oe_q <= 1'b1;
+      if (phy_rx_perr)             lsr_pe_q <= 1'b1;
+      if (phy_rx_ferr)             lsr_fe_q <= 1'b1;
+
+      // NS16550A real PHY mode: re-arm THRE IRQ strictly on TX FIFO draining to empty (edge, not level!)
+      if (!FAST_SIM_TX && tx_pop_r && (tx_cnt == 5'd1) && !tx_push_v) begin
+        thre_irq_pend_q <= 1'b1;
+      end
+
       if (req_i.valid) begin
         if (req_i.we) begin
           case (reg_idx)
             3'd0: begin
               if (dlab) dll_q <= wbyte;
-              else      thre_irq_pend_q <= 1'b1; // Instant THRE re-arm for fast console
+              else      thre_irq_pend_q <= FAST_SIM_TX ? 1'b1 : 1'b0;
             end
             3'd1: begin
               if (dlab) dlm_q <= wbyte;
               else begin
                 ier_q <= wbyte & 8'h0F;
-                if (wbyte[1]) thre_irq_pend_q <= 1'b1;
+                // Re-arm THRE IRQ only on rising edge of IER[1] (prevents spurious re-trigger after IIR clear!)
+                if (wbyte[1] && !ier_q[1] && lsr_thre) thre_irq_pend_q <= 1'b1;
               end
             end
             3'd3: lcr_q <= wbyte;
@@ -242,7 +265,12 @@ module core_uart16550 (
             end
             3'd3: rbyte = lcr_q;
             3'd4: rbyte = mcr_q;
-            3'd5: rbyte = lsr_val;
+            3'd5: begin
+              rbyte    = lsr_val;
+              lsr_oe_q <= 1'b0;
+              lsr_pe_q <= 1'b0;
+              lsr_fe_q <= 1'b0;
+            end
             3'd6: rbyte = 8'hB0; // CTS/DSR/DCD active
             3'd7: rbyte = scr_q;
           endcase

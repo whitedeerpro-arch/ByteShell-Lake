@@ -67,7 +67,9 @@ module core_bru #(
   );
 
   // Parallel prefix branch/JAL/JALR target adder
-  assign tgt_base = (op_i == BRU_JALR) ? rs1_i : pc_i;
+  logic is_jalr;
+  assign is_jalr  = (op_i == BRU_JALR) || (op_i == BRU_JALR_CALL) || (op_i == BRU_RET);
+  assign tgt_base = is_jalr ? rs1_i : pc_i;
 
   core_prefix_adder #(.WIDTH(32)) u_tgt_add (
     .a_i    (tgt_base),
@@ -77,7 +79,7 @@ module core_bru #(
     .cout_o (tgt_cout_unused)
   );
 
-  assign jump_tgt = (op_i == BRU_JALR) ? {tgt_raw[31:1], 1'b0} : tgt_raw;
+  assign jump_tgt = is_jalr ? {tgt_raw[31:1], 1'b0} : tgt_raw;
 
   always_comb begin
     logic        taken;
@@ -90,15 +92,18 @@ module core_bru #(
     cfi_type = CFI_BR;
 
     case (op_i)
-      BRU_BEQ:  taken = cmp_eq;
-      BRU_BNE:  taken = !cmp_eq;
-      BRU_BLT:  taken = cmp_lt_s;
-      BRU_BGE:  taken = !cmp_lt_s;
-      BRU_BLTU: taken = cmp_lt_u;
-      BRU_BGEU: taken = !cmp_lt_u;
-      BRU_JAL:  begin taken = 1'b1; cfi_type = CFI_JAL; end
-      BRU_JALR: begin taken = 1'b1; cfi_type = CFI_IND; end
-      default:  taken = 1'b0;
+      BRU_BEQ:       taken = cmp_eq;
+      BRU_BNE:       taken = !cmp_eq;
+      BRU_BLT:       taken = cmp_lt_s;
+      BRU_BGE:       taken = !cmp_lt_s;
+      BRU_BLTU:      taken = cmp_lt_u;
+      BRU_BGEU:      taken = !cmp_lt_u;
+      BRU_JAL:       begin taken = 1'b1; cfi_type = CFI_JAL;   end
+      BRU_CALL:      begin taken = 1'b1; cfi_type = CFI_CALL;  end
+      BRU_JALR:      begin taken = 1'b1; cfi_type = CFI_IND;   end
+      BRU_JALR_CALL: begin taken = 1'b1; cfi_type = CFI_ICALL; end
+      BRU_RET:       begin taken = 1'b1; cfi_type = CFI_RET;   end
+      default:       taken = 1'b0;
     endcase
 
     misalign       = taken && (!ENABLE_RVC) && (jump_tgt[1:0] != 2'b00);

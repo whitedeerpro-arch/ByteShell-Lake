@@ -386,11 +386,24 @@ module core_midend_backend #(
   assign prf_raddr[4] = rfm_uop_q.ps1;
   assign prf_raddr[5] = rfm_uop_q.ps2;
 
-  for (genvar c = 0; c < 3; c = c + 1) begin : gen_prf_w
-    assign prf_we[c]    = cdb_wb[c].valid && cdb_wb[c].rd_en && !cdb_wb[c].exc_valid;
-    assign prf_waddr[c] = cdb_wb[c].pd;
-    assign prf_wdata[c] = cdb_wb[c].data;
-  end
+  // On trapping BRU (!ENABLE_RVC misalign) or CSR (csr_illegal) ops that already broadcast
+  // 1-cycle-ahead RF wakeup, write 32'd0 to their speculative pd (never committed to aRAT)
+  // so 4-state VCS never forwards 32'hX to younger instructions before registered trap_flush_v_q.
+  // (Assigned below EX0/EX1 declarations for strict declare-before-use across sv2v/VCS.)
+  logic slot0_trapping_wkp;
+  logic slot1_trapping_wkp;
+
+  assign prf_we[0]    = (cdb_wb[0].valid && cdb_wb[0].rd_en && !cdb_wb[0].exc_valid) || slot0_trapping_wkp;
+  assign prf_waddr[0] = slot0_trapping_wkp ? ex0_uop_q.pd : cdb_wb[0].pd;
+  assign prf_wdata[0] = slot0_trapping_wkp ? 32'd0 : cdb_wb[0].data;
+
+  assign prf_we[1]    = (cdb_wb[1].valid && cdb_wb[1].rd_en && !cdb_wb[1].exc_valid) || slot1_trapping_wkp;
+  assign prf_waddr[1] = slot1_trapping_wkp ? ex1_uop_q.pd : cdb_wb[1].pd;
+  assign prf_wdata[1] = slot1_trapping_wkp ? 32'd0 : cdb_wb[1].data;
+
+  assign prf_we[2]    = cdb_wb[2].valid && cdb_wb[2].rd_en && !cdb_wb[2].exc_valid;
+  assign prf_waddr[2] = cdb_wb[2].pd;
+  assign prf_wdata[2] = cdb_wb[2].data;
 
   core_prf u_prf (
     .clk_i   (clk_i),
@@ -688,6 +701,11 @@ module core_midend_backend #(
     .csr_live_o       (csr_live_o)
   );
 
+  assign slot0_trapping_wkp = ex0_uop_q.valid && !ex0_killed && (ex0_uop_q.fu_cat == FU_BRU) &&
+                              bru_misalign_exc && ex0_uop_q.rd_en;
+  assign slot1_trapping_wkp = ex1_uop_q.valid && !ex1_killed && (ex1_uop_q.fu_cat == FU_CSR) &&
+                              csr_illegal && ex1_uop_q.rd_en;
+
   // System execution decode -> ROB handshake & CDB 1 mux
   logic                  sys_exec_v;
   logic                  sys_do_mret, sys_do_sret, sys_do_sfence, sys_do_fencei, sys_flush_next;
@@ -770,6 +788,8 @@ module core_midend_backend #(
         if (csr_illegal) begin
           cdb_wb[1].exc_valid = 1'b1;
           cdb_wb[1].exc_code  = EXC_ILLEGAL_INSN;
+          cdb_wb[1].exc_tval  = {ex1_uop_q.imm[11:0], ex1_uop_q.imm[20:16],
+                                 ex1_uop_q.sub_op[2:0], ex1_uop_q.imm[29:25], 7'b1110011};
         end
       end else if (ex1_uop_q.fu_cat == FU_SYS) begin
         case (ex1_uop_q.sub_op)
@@ -786,24 +806,29 @@ module core_midend_backend #(
             if (mret_illegal) begin
               cdb_wb[1].exc_valid = 1'b1;
               cdb_wb[1].exc_code  = EXC_ILLEGAL_INSN;
+              cdb_wb[1].exc_tval  = 32'h3020_0073;
             end
           end
           4'd5: begin // SRET
             if (sret_illegal) begin
               cdb_wb[1].exc_valid = 1'b1;
               cdb_wb[1].exc_code  = EXC_ILLEGAL_INSN;
+              cdb_wb[1].exc_tval  = 32'h1020_0073;
             end
           end
           4'd6: begin // WFI
             if (wfi_illegal) begin
               cdb_wb[1].exc_valid = 1'b1;
               cdb_wb[1].exc_code  = EXC_ILLEGAL_INSN;
+              cdb_wb[1].exc_tval  = 32'h1050_0073;
             end
           end
           4'd10: begin // SFENCE.VMA
             if (sfence_illegal) begin
               cdb_wb[1].exc_valid = 1'b1;
               cdb_wb[1].exc_code  = EXC_ILLEGAL_INSN;
+              cdb_wb[1].exc_tval  = {7'b0001001, ex1_uop_q.imm[11:7], ex1_uop_q.imm[6:2],
+                                     3'b000, 5'd0, 7'b1110011};
             end
           end
           default: begin end

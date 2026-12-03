@@ -47,6 +47,18 @@ module soc_sim_wrap #(
   output logic [7:0]  perf_evt_o,
   output logic [63:0] clint_mtime_o,
 
+  // Simulation-only per-CFI BPU/RAS telemetry (zero ASIC pin overhead!)
+  output logic        obs_br_valid_o,
+  output logic        obs_br_mispred_o,
+  output logic [2:0]  obs_br_cfi_type_o,
+  output logic        obs_tr_valid_o,
+  output logic        obs_tr_cfi_valid_o,
+  output logic [2:0]  obs_tr_cfi_type_o,
+  output logic        obs_tr_mispred_o,
+  output logic        obs_tr_taken_o,
+  output logic        obs_ras_tr_call_o,
+  output logic        obs_ras_tr_ret_o,
+
   // Flat RVFI Commit Slot 0
   output logic        rvfi0_valid_o,
   output logic [63:0] rvfi0_order_o,
@@ -127,7 +139,17 @@ module soc_sim_wrap #(
     .perf_evt_o      (perf_evt_o)
   );
 
-  assign clint_mtime_o = u_soc.mtime;
+  assign clint_mtime_o      = u_soc.mtime;
+  assign obs_br_valid_o     = u_soc.u_cpu.br_redir.valid;
+  assign obs_br_mispred_o   = u_soc.u_cpu.br_redir.mispred;
+  assign obs_br_cfi_type_o  = u_soc.u_cpu.br_redir.cfi_type;
+  assign obs_tr_valid_o     = u_soc.u_cpu.bpu_train.valid;
+  assign obs_tr_cfi_valid_o = u_soc.u_cpu.bpu_train.cfi_valid;
+  assign obs_tr_cfi_type_o  = u_soc.u_cpu.bpu_train.cfi_type;
+  assign obs_tr_mispred_o   = u_soc.u_cpu.bpu_train.mispredicted;
+  assign obs_tr_taken_o     = u_soc.u_cpu.bpu_train.actual_taken;
+  assign obs_ras_tr_call_o  = u_soc.u_cpu.u_bpu.u_ras.tr_call;
+  assign obs_ras_tr_ret_o   = u_soc.u_cpu.u_bpu.u_ras.tr_ret;
 
   assign rvfi0_valid_o     = rvfi[0].valid;
   assign rvfi0_order_o     = rvfi[0].order;

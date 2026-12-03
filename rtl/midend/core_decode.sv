@@ -94,10 +94,10 @@ module core_decode #(
           uop_o.imm     = imm_u;
         end
 
-        7'b1101111: begin // JAL
+        7'b1101111: begin // JAL (RISC-V RAS hint: rd in {x1,x5} => CALL)
           uop_o.iq_sel    = IQ_SEL_ALU0;
           uop_o.fu_cat    = FU_BRU;
-          uop_o.sub_op    = BRU_JAL;
+          uop_o.sub_op    = ((rd == 5'd1) || (rd == 5'd5)) ? BRU_CALL : BRU_JAL;
           uop_o.rd_en     = (rd != 5'd0);
           uop_o.rd        = rd;
           uop_o.use_imm   = 1'b1;
@@ -105,13 +105,23 @@ module core_decode #(
           uop_o.is_branch = 1'b1;
         end
 
-        7'b1100111: begin // JALR
+        7'b1100111: begin // JALR (RISC-V Spec Table 2.1 RAS push/pop hints)
           if (f3 != 3'b000) begin
             illegal = 1'b1;
           end else begin
+            logic link_rd;
+            logic link_rs1;
+            link_rd         = (rd  == 5'd1) || (rd  == 5'd5);
+            link_rs1        = (rs1 == 5'd1) || (rs1 == 5'd5);
             uop_o.iq_sel    = IQ_SEL_ALU0;
             uop_o.fu_cat    = FU_BRU;
-            uop_o.sub_op    = BRU_JALR;
+            if (!link_rd && link_rs1) begin
+              uop_o.sub_op  = BRU_RET;
+            end else if (link_rd && (!link_rs1 || (rd == rs1))) begin
+              uop_o.sub_op  = BRU_JALR_CALL;
+            end else begin
+              uop_o.sub_op  = BRU_JALR;
+            end
             uop_o.rs1_en    = 1'b1;
             uop_o.rs1       = rs1;
             uop_o.rd_en     = (rd != 5'd0);
@@ -313,13 +323,14 @@ module core_decode #(
             end else if (insn == 32'h1050_0073) begin
               uop_o.sub_op = 4'd6; // WFI
             end else if (f7 == 7'b0001001 && rd == 5'd0) begin
-              // SFENCE.VMA rs1, rs2 -> sub_op = 10; encode {rs2!=0, rs1!=0} in imm[1:0]
+              // SFENCE.VMA rs1, rs2 -> sub_op = 10; imm[1:0] = {rs1!=0, rs2!=0} matching sfence_scope_e,
+              // plus rs2/rs1 in imm[11:2] for exact EX1 illegal-instruction mtval reconstruction
               uop_o.sub_op = 4'd10;
               uop_o.rs1_en = (rs1 != 5'd0);
               uop_o.rs1    = rs1;
               uop_o.rs2_en = (rs2 != 5'd0);
               uop_o.rs2    = rs2;
-              uop_o.imm    = {30'd0, (rs2 != 5'd0), (rs1 != 5'd0)};
+              uop_o.imm    = {20'd0, rs2, rs1, (rs1 != 5'd0), (rs2 != 5'd0)};
             end else begin
               illegal = 1'b1;
             end
@@ -331,8 +342,8 @@ module core_decode #(
             uop_o.rs1     = rs1;
             uop_o.rd_en   = (rd != 5'd0);
             uop_o.rd      = rd;
-            // Pack CSR address in imm[11:0], zimm/rs1_nonzero flag in imm[20:16] & imm[24]
-            uop_o.imm     = {7'd0, (rs1 != 5'd0), 3'd0, rs1, 4'd0, insn[31:20]};
+            // Pack CSR addr[11:0], rs1/zimm[20:16], rs1_nz[24], and rd[29:25] (for EX1 illegal mtval!)
+            uop_o.imm     = {2'd0, rd, (rs1 != 5'd0), 3'd0, rs1, 4'd0, insn[31:20]};
           end else begin
             illegal = 1'b1;
           end
