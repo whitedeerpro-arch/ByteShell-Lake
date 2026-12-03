@@ -184,6 +184,8 @@ module backend_difftest_wrap (
   logic [1:0][CORE_FTQ_W-1:0] unused_fi;
   logic [1:0][30:0] unused_tp;
   logic [1:0][CORE_LQ_W-1:0] unused_lq;
+  logic unused_dig_v, unused_dig_ld, unused_dig_a0;
+  logic [9:0] unused_dig_d;
 
   core_midend_backend #(.ENABLE_RVC(1'b1)) u_dut (
     .clk_i              (clk_i),
@@ -230,8 +232,12 @@ module backend_difftest_wrap (
     .irq_mtip_i         (irq_mtip_i),
     .irq_meip_i         (1'b0),
     .irq_seip_i         (1'b0),
-    .csr_live_o         (csr_live),
-    .rvfi_o             (rvfi)
+    .csr_live_o           (csr_live),
+    .rvfi_o               (rvfi),
+    .bpu_wb_dig_valid_o   (unused_dig_v),
+    .bpu_wb_dig_is_load_o (unused_dig_ld),
+    .bpu_wb_dig_is_a0_o   (unused_dig_a0),
+    .bpu_wb_dig_data_o    (unused_dig_d)
   );
 
   assign ftq_idx0_o         = ftq_idx[0];

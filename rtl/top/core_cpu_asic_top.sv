@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Clean SKY130A ASIC Synthesis / OpenROAD P&R Wrapper for CoreKernel-O2 CPU Core
-// Integrates core_cpu_top + IEEE 1149.1 JTAG TAP (core_jtag_tap) + Parallel 8-SRAM MBIST
+// Integrates core_cpu_top + IEEE 1149.1 JTAG TAP (core_jtag_tap) + Parallel 10-SRAM MBIST
 // Controller (core_mbist_ctrl). Leaves simulation-only RVFI & perf_evt ports unconnected
 // so Yosys DCE strips observation-only hardware cleanly, yielding true silicon area & timing.
 
@@ -56,11 +56,11 @@ module core_cpu_asic_top #(
   logic            mbist_busy;
   logic            mbist_done;
   logic            mbist_pass;
-  logic [7:0]      mbist_fail_mask;
+  logic [9:0]      mbist_fail_mask;
   logic [8:0]      mbist_fail_addr;
   logic [3:0]      mbist_fail_phase;
 
-  // Registered Broadcast MBIST Bus <-> Core 8 OpenRAM Collars
+  // Registered Broadcast MBIST Bus <-> Core 10 OpenRAM Collars
   logic            mbist_en;
   logic            mbist_csb0_2k;
   logic            mbist_csb0_1k;
@@ -72,7 +72,7 @@ module core_cpu_asic_top #(
   logic            mbist_csb1_1k;
   logic [8:0]      mbist_addr1;
   logic            mbist_rd_p1;
-  logic [7:0][31:0] mbist_rdata;
+  logic [9:0][31:0] mbist_rdata;
 
   core_jtag_tap #(
     .IDCODE_VAL (32'h0120_B511)

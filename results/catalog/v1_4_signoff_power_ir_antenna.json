@@ -1,0 +1,237 @@
+{
+  "version": "v1.4-plan-c10-physical-signoff",
+  "target": "core_cpu_asic_top",
+  "checkpoint_ref": "04i_v14_ck12_170mhz.odb (12T hs + 0.206% ck12_hs, 10x OpenRAM 16 KB, Post-GRT 170.44 MHz TT / 98.33 MHz SS, 160 MHz +383 ps MET)",
+  "die_um": [
+    3650.0,
+    3250.0
+  ],
+  "die_area_mm2": 11.8625,
+  "sram_macros": 10,
+  "sram_total_kb": 16,
+  "active_stdcells": 257294,
+  "eval_frequency_mhz": 160.0,
+  "power_signoff_opensta": {
+    "note": "OpenSTA report_power @ 160 MHz (real 3D Post-GRT parasitics) ALREADY includes all 10 OpenRAM macros (77.93 mW total at 160 MHz TT: 4x1KB TAGE=24.65 mW, 2x2KB SRAM-FTB=17.77 mW, 2x2KB I$=17.74 mW, 2x2KB D$=17.77 mW). Zero double-counting.",
+    "multi_activity_3corner_mw": {
+      "act_0.08_tt_25C_1v80": {
+        "internal": 749.44,
+        "switching": 235.7,
+        "leakage": 0.173,
+        "total": 985.32
+      },
+      "act_0.12_tt_25C_1v80": {
+        "internal": 857.06,
+        "switching": 292.05,
+        "leakage": 0.173,
+        "total": 1149.3
+      },
+      "act_0.12_ss_100C_1v60": {
+        "internal": 695.55,
+        "switching": 230.79,
+        "leakage": 182.09,
+        "total": 1108.4
+      },
+      "act_0.12_ff_n40C_1v95": {
+        "internal": 967.93,
+        "switching": 342.71,
+        "leakage": 254.37,
+        "total": 1565.0
+      },
+      "act_0.20_tt_25C_1v80": {
+        "internal": 1073.3,
+        "switching": 404.73,
+        "leakage": 0.173,
+        "total": 1478.2
+      },
+      "act_0.20_ss_100C_1v60": {
+        "internal": 868.6,
+        "switching": 319.85,
+        "leakage": 182.09,
+        "total": 1370.5
+      },
+      "act_0.20_ff_n40C_1v95": {
+        "internal": 1213.9,
+        "switching": 474.93,
+        "leakage": 254.37,
+        "total": 1943.2
+      }
+    },
+    "subsystem_breakdown_160mhz_tt_act12_mw": {
+      "cts_clock_tree_and_top": {
+        "total_mw": 326.77,
+        "pct": 28.43
+      },
+      "backend_ooo": {
+        "cells": 83903,
+        "logic_mw": 247.44,
+        "sram_mw": 0.0,
+        "total_mw": 247.44,
+        "pct": 21.53
+      },
+      "bpu_tage_ftb_ittage": {
+        "cells": 66166,
+        "logic_mw": 218.61,
+        "sram_mw": 42.42,
+        "total_mw": 261.03,
+        "pct": 22.71
+      },
+      "memblock_tlb_dcache": {
+        "cells": 48415,
+        "logic_mw": 145.6,
+        "sram_mw": 17.77,
+        "total_mw": 163.37,
+        "pct": 14.21
+      },
+      "icache": {
+        "cells": 13474,
+        "logic_mw": 44.41,
+        "sram_mw": 17.74,
+        "total_mw": 62.15,
+        "pct": 5.41
+      },
+      "ftq": {
+        "cells": 20599,
+        "logic_mw": 61.41,
+        "sram_mw": 0.0,
+        "total_mw": 61.41,
+        "pct": 5.34
+      },
+      "ifu": {
+        "cells": 6985,
+        "logic_mw": 20.68,
+        "sram_mw": 0.0,
+        "total_mw": 20.68,
+        "pct": 1.8
+      },
+      "ibuf": {
+        "cells": 2227,
+        "logic_mw": 6.46,
+        "sram_mw": 0.0,
+        "total_mw": 6.46,
+        "pct": 0.56
+      },
+      "sram_10macros_subtotal": {
+        "macros": 10,
+        "tage_4x1kb_mw": 24.65,
+        "ftb_2x2kb_mw": 17.77,
+        "icache_2x2kb_mw": 17.74,
+        "dcache_2x2kb_mw": 17.77,
+        "total_mw": 77.93,
+        "pct": 6.78
+      }
+    }
+  },
+  "ir_drop_em_signoff_psm": {
+    "condition": "160 MHz TT (25C, 1.80 V, act=0.12, 1.149 W)",
+    "signoff_budget_pct_vdd": 5.0,
+    "signoff_budget_mv": 90.0,
+    "scenario_a_flipchip_c4_baseline_pdn": {
+      "package": "Flip-Chip C4 96-Bump Grid",
+      "pdn_mesh": "Baseline (met4/met5 1.6 um @ 50 um pitch, no ring)",
+      "floating_stripes": 0,
+      "vpwr_nodes": 338722,
+      "vpwr_resistors": 368039,
+      "vpwr_avg_mv": 9.66,
+      "vpwr_worst_mv": 65.5,
+      "vpwr_worst_pct_vdd": 3.64,
+      "vpwr_hotspot_xy_um": [
+        16.2,
+        552.8
+      ],
+      "vpwr_em_max_ma": 10.9,
+      "vgnd_nodes": 339998,
+      "vgnd_resistors": 369541,
+      "vgnd_avg_mv": 9.56,
+      "vgnd_worst_mv": 51.7,
+      "vgnd_worst_pct_vdd": 2.87,
+      "vgnd_em_max_ma": 10.9,
+      "verdict": "PASS (<5% VDD)"
+    },
+    "scenario_b1_wirebond_26pad_baseline_pdn": {
+      "package": "Wire-Bond Perimeter 26-Pad Supply (same VSRC as B2)",
+      "pdn_mesh": "Baseline Thin (met4/met5 1.6 um @ 50 um pitch, no ring)",
+      "floating_stripes": 0,
+      "vpwr_avg_mv": 178.0,
+      "vpwr_worst_mv": 286.0,
+      "vpwr_worst_pct_vdd": 15.89,
+      "vpwr_hotspot_xy_um": [
+        1204.2,
+        2197.8
+      ],
+      "vpwr_em_max_ma": 129.0,
+      "vgnd_avg_mv": 157.0,
+      "vgnd_worst_mv": 272.0,
+      "vgnd_worst_pct_vdd": 15.11,
+      "vgnd_em_max_ma": 138.0,
+      "verdict": "FAIL (>5% VDD \u2014 proves thin mesh requires hardening for wire-bond packaging)"
+    },
+    "scenario_b2_wirebond_26pad_hardened_pdn": {
+      "package": "Wire-Bond Perimeter 26-Pad Supply (exact same 26-pad VSRC as B1)",
+      "pdn_mesh": "Hardened (4.0 um met4/met5 core ring + met4 2.8 um @ 20 um + met5 4.0 um @ 18 um, extend_to_core_ring)",
+      "routing_overhead_pct": {
+        "met4_pdn_pct": 14.0,
+        "met5_pdn_pct": 22.2
+      },
+      "floating_stripes": 0,
+      "vpwr_resistors": 592701,
+      "vpwr_avg_mv": 35.4,
+      "vpwr_worst_mv": 68.3,
+      "vpwr_worst_pct_vdd": 3.79,
+      "vpwr_reduction_vs_b1_pct": -76.1,
+      "vpwr_hotspot_xy_um": [
+        1204.2,
+        2197.8
+      ],
+      "vpwr_em_max_ma": 78.3,
+      "vgnd_resistors": 595057,
+      "vgnd_avg_mv": 35.2,
+      "vgnd_worst_mv": 66.7,
+      "vgnd_worst_pct_vdd": 3.71,
+      "vgnd_reduction_vs_b1_pct": -75.5,
+      "vgnd_em_max_ma": 76.7,
+      "verdict": "PASS (<5% VDD)"
+    }
+  },
+  "antenna_signoff": {
+    "track1_fullchip_post_grt_analytical_pdk_audit": {
+      "script": "scripts/audit_grt_antennas.py",
+      "total_signal_nets_audited": 258179,
+      "nets_with_gate_pins": 256973,
+      "risk_nets_exceeding_par400_no_diode": 5280,
+      "risk_nets_pct": 2.045,
+      "by_layer_risk_nets": {
+        "met1": 1313,
+        "met2": 1294,
+        "met3": 2944,
+        "met4": 1279,
+        "met5": 423
+      },
+      "by_layer_max_par": {
+        "met1": 4900.0,
+        "met2": 4140.0,
+        "met3": 12845.7,
+        "met4": 7725.7,
+        "met5": 11725.7
+      },
+      "diode_cell": "sky130_fd_sc_hs__diode_2",
+      "diode_diff_area_um2": 0.6417,
+      "nets_requiring_2_diodes": 2,
+      "diodes_for_zero_violations": 5282,
+      "remaining_violations_after_diode2": 0,
+      "diode_area_um2": 16885.5,
+      "diode_area_pct_of_die": 0.1423
+    },
+    "track2_real_stage5_drt_native_openroad_closure": {
+      "block": "core_alu (12T sky130_fd_sc_hs, 432.0 x 199.8 um datapath corridor, 1,183 routed nets)",
+      "pre_repair_drt_drvs": 0,
+      "pre_repair_native_check_antennas_violations": 3,
+      "diodes_inserted": 3,
+      "post_repair_drt_drvs": 0,
+      "post_repair_native_check_antennas_violations": 0,
+      "post_repair_magic_drc_full": 0,
+      "post_repair_netgen_lvs": "MATCH"
+    }
+  },
+  "plot": "results/plots/sky130_v14_signoff_power_ir_antenna.png"
+}

@@ -56,7 +56,7 @@ module core_cpu_top #(
   output rvfi_pkt_t [1:0]  rvfi_o,
   output logic [7:0]       perf_evt_o,
 
-  // Timing-Safe Parallel 8-SRAM MBIST Bus (0..1=I$, 2..3=D$, 4..7=TAGE)
+  // Timing-Safe Parallel 10-SRAM MBIST Bus (0..1=I$, 2..3=D$, 4..7=TAGE, 8..9=SRAM-FTB)
   input  logic             mbist_en_i,
   input  logic             mbist_csb0_2k_i,
   input  logic             mbist_csb0_1k_i,
@@ -68,7 +68,7 @@ module core_cpu_top #(
   input  logic             mbist_csb1_1k_i,
   input  logic [8:0]       mbist_addr1_i,
   input  logic             mbist_rd_p1_i,
-  output logic [7:0][31:0] mbist_rdata_o
+  output logic [9:0][31:0] mbist_rdata_o
 );
 
   // ==========================================================================
@@ -170,14 +170,20 @@ module core_cpu_top #(
 
   assign rvfi_mem_valid = (rvfi_mem_rmask != 4'b0000) || (rvfi_mem_wmask != 4'b0000);
 
-  // MBIST post-capture readback aggregation across all 8 OpenRAM macros
+  // Backend -> BPU 1-cycle flopped DataSC writeback digest bus (13 wires)
+  logic             bpu_wb_dig_valid;
+  logic             bpu_wb_dig_is_load;
+  logic             bpu_wb_dig_is_a0;
+  logic [9:0]       bpu_wb_dig_data;
+
+  // MBIST post-capture readback aggregation across all 10 OpenRAM macros
   logic [1:0][31:0] ic_mbist_rdata;
   logic [1:0][31:0] dc_mbist_rdata;
-  logic [3:0][31:0] tage_mbist_rdata;
+  logic [5:0][31:0] bpu_mbist_rdata;
 
   assign mbist_rdata_o[1:0] = ic_mbist_rdata;
   assign mbist_rdata_o[3:2] = dc_mbist_rdata;
-  assign mbist_rdata_o[7:4] = tage_mbist_rdata;
+  assign mbist_rdata_o[9:4] = bpu_mbist_rdata;
 
   // ==========================================================================
   // 2. Ordered FENCE.I Sequencer: D$ CLEAN_ALL -> I$ Invalidate -> ROB Commit
@@ -244,16 +250,22 @@ module core_cpu_top #(
     .ftq_train_busy_i      (ftq_train_busy),
     .trap_flush_i          (trap_flush),
     .train_i               (bpu_train),
+    .wb_dig_valid_i        (bpu_wb_dig_valid),
+    .wb_dig_is_load_i      (bpu_wb_dig_is_load),
+    .wb_dig_is_a0_i        (bpu_wb_dig_is_a0),
+    .wb_dig_data_i         (bpu_wb_dig_data),
     .mbist_en_i            (mbist_en_i),
-    .mbist_csb0_i          (mbist_csb0_1k_i),
+    .mbist_csb0_2k_i       (mbist_csb0_2k_i),
+    .mbist_csb0_1k_i       (mbist_csb0_1k_i),
     .mbist_web0_i          (mbist_web0_i),
     .mbist_wmask0_i        (mbist_wmask0_i),
-    .mbist_addr0_i         (mbist_addr0_i[7:0]),
+    .mbist_addr0_i         (mbist_addr0_i),
     .mbist_din0_i          (mbist_din0_i),
-    .mbist_csb1_i          (mbist_csb1_1k_i),
-    .mbist_addr1_i         (mbist_addr1_i[7:0]),
+    .mbist_csb1_2k_i       (mbist_csb1_2k_i),
+    .mbist_csb1_1k_i       (mbist_csb1_1k_i),
+    .mbist_addr1_i         (mbist_addr1_i),
     .mbist_rd_p1_i         (mbist_rd_p1_i),
-    .mbist_rdata_o         (tage_mbist_rdata)
+    .mbist_rdata_o         (bpu_mbist_rdata)
   );
 
   core_ftq #(
@@ -437,7 +449,11 @@ module core_cpu_top #(
     .irq_meip_i         (irq_meip_i),
     .irq_seip_i         (irq_seip_i),
     .csr_live_o         (csr_live),
-    .rvfi_o             (rvfi_o)
+    .rvfi_o             (rvfi_o),
+    .bpu_wb_dig_valid_o   (bpu_wb_dig_valid),
+    .bpu_wb_dig_is_load_o (bpu_wb_dig_is_load),
+    .bpu_wb_dig_is_a0_o   (bpu_wb_dig_is_a0),
+    .bpu_wb_dig_data_o    (bpu_wb_dig_data)
   );
 
   // ==========================================================================

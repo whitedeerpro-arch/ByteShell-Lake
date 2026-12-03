@@ -1,0 +1,372 @@
+{
+  "version": "v1.4-sky130-hs-plan-c10",
+  "branch": "sky130-o2",
+  "target": "core_cpu_asic_top",
+  "pdk": "sky130A (sky130_fd_sc_hs 12T + sky130_ck12_hs + sky130_sram_macros)",
+  "target_period_ns": 5.0,
+  "clock_uncertainty_ns": {
+    "setup": 0.15,
+    "hold": 0.05
+  },
+  "sram_derate": {
+    "tt_late": 1.0,
+    "ss_late": 1.85,
+    "ff_early": 0.65
+  },
+  "floorplan_plan_c10": {
+    "mode": "plan_c",
+    "die_um": [
+      3650.0,
+      3250.0
+    ],
+    "die_area_mm2": 11.8625,
+    "sram_macros": 10,
+    "sram_breakdown": "4x 1KB TAGE (NW) + 2x 2KB SRAM-FTB (North-Center) + 2x 2KB L1 I$ (SW) + 2x 2KB L1 D$ (SE) = 16 KB (8 KB BPU + 8 KB I$/D$)",
+    "sram_area_mm2": 2.4701,
+    "pdn_errors": {
+      "PDN-0042": 0,
+      "PDN-0040": 0
+    },
+    "sliver_blockages": 6,
+    "unobstructed_io_windows": {
+      "imem": "left:1016-2224 um (macro-free West spine)",
+      "dmem": "bottom:1768-2893 um (macro-free South channel)",
+      "clk_rst": "top:1937-2237 um (macro-free East of SRAM-FTB)",
+      "mmio_csr": "right:1006-3150 um",
+      "jtag": "top:2287-3550 um"
+    },
+    "macros_placed": [
+      {
+        "name": "u_cpu/u_icache/u_way0_sram/gen_2kb.u_sram",
+        "master": "sky130_sram_2kbyte_1rw1r_32x512_8",
+        "x": 42.5,
+        "y": 69.9,
+        "orient": "MX",
+        "w": 683.1,
+        "h": 416.5
+      },
+      {
+        "name": "u_cpu/u_icache/u_way1_sram/gen_2kb.u_sram",
+        "master": "sky130_sram_2kbyte_1rw1r_32x512_8",
+        "x": 42.5,
+        "y": 569.4,
+        "orient": "R0",
+        "w": 683.1,
+        "h": 416.5
+      },
+      {
+        "name": "u_cpu/u_memblock/u_dcache/u_data_way0/gen_2kb.u_sram",
+        "master": "sky130_sram_2kbyte_1rw1r_32x512_8",
+        "x": 2917.7,
+        "y": 69.9,
+        "orient": "R180",
+        "w": 683.1,
+        "h": 416.5
+      },
+      {
+        "name": "u_cpu/u_memblock/u_dcache/u_data_way1/gen_2kb.u_sram",
+        "master": "sky130_sram_2kbyte_1rw1r_32x512_8",
+        "x": 2917.7,
+        "y": 569.4,
+        "orient": "MY",
+        "w": 683.1,
+        "h": 416.5
+      },
+      {
+        "name": "u_cpu/u_bpu/u_tage_scl/gen_full_tage_scl.gen_tage_sram\\[0\\].u_tage_sram/gen_1kb.u_sram",
+        "master": "sky130_sram_1kbyte_1rw1r_32x256_8",
+        "x": 43.4,
+        "y": 2254.4,
+        "orient": "MY",
+        "w": 479.8,
+        "h": 397.5
+      },
+      {
+        "name": "u_cpu/u_bpu/u_tage_scl/gen_full_tage_scl.gen_tage_sram\\[1\\].u_tage_sram/gen_1kb.u_sram",
+        "master": "sky130_sram_1kbyte_1rw1r_32x256_8",
+        "x": 593.5,
+        "y": 2254.4,
+        "orient": "R0",
+        "w": 479.8,
+        "h": 397.5
+      },
+      {
+        "name": "u_cpu/u_bpu/u_tage_scl/gen_full_tage_scl.gen_tage_sram\\[2\\].u_tage_sram/gen_1kb.u_sram",
+        "master": "sky130_sram_1kbyte_1rw1r_32x256_8",
+        "x": 43.4,
+        "y": 2753.9,
+        "orient": "MY",
+        "w": 479.8,
+        "h": 397.5
+      },
+      {
+        "name": "u_cpu/u_bpu/u_tage_scl/gen_full_tage_scl.gen_tage_sram\\[3\\].u_tage_sram/gen_1kb.u_sram",
+        "master": "sky130_sram_1kbyte_1rw1r_32x256_8",
+        "x": 593.5,
+        "y": 2753.9,
+        "orient": "R0",
+        "w": 479.8,
+        "h": 397.5
+      },
+      {
+        "name": "u_cpu/u_bpu/u_ubtb/gen_ftb.u_ftb_hi_sram/gen_2kb.u_sram",
+        "master": "sky130_sram_2kbyte_1rw1r_32x512_8",
+        "x": 1204.1,
+        "y": 2211.1,
+        "orient": "R180",
+        "w": 683.1,
+        "h": 416.5
+      },
+      {
+        "name": "u_cpu/u_bpu/u_ubtb/gen_ftb.u_ftb_lo_sram/gen_2kb.u_sram",
+        "master": "sky130_sram_2kbyte_1rw1r_32x512_8",
+        "x": 1204.1,
+        "y": 2720.6,
+        "orient": "R180",
+        "w": 683.1,
+        "h": 416.5
+      }
+    ]
+  },
+  "stage_progression": {
+    "stage2_place": {
+      "purge_dangling_pre_gp": {
+        "cells_removed": 6865,
+        "empty_nets_removed": 6865
+      },
+      "gp_flags": "-timing_driven -routability_driven -density 0.52 -pad_left 1 -pad_right 1",
+      "avg_disp_um": 1.6,
+      "post_place": {
+        "ss_wns_ns": -29.1228,
+        "ss_tns_ns": -228574.375,
+        "ss_fmax_mhz": 29.31,
+        "tt_wns_ns": -10.4309,
+        "tt_tns_ns": -55093.5963,
+        "tt_fmax_mhz": 64.8,
+        "ff_hold_wns_ns": 0.1114
+      },
+      "post_repair": {
+        "ss_wns_ns": -6.672,
+        "ss_tns_ns": -82623.8343,
+        "ss_fmax_mhz": 85.68,
+        "tt_wns_ns": -1.643,
+        "tt_tns_ns": -2651.92,
+        "tt_fmax_mhz": 150.53,
+        "ff_hold_wns_ns": 0.1109
+      },
+      "wall_s": 3586.2
+    },
+    "stage3_cts": {
+      "cts_sinks": 39245,
+      "cts_clock_nets": 5910,
+      "cts_depth_range": [
+        13,
+        21
+      ],
+      "reset_tree_buffered": true,
+      "mbist_multicycle_2_cycle": true,
+      "post_cts": {
+        "ss_wns_ns": -5.095,
+        "ss_tns_ns": -84495.4653,
+        "ss_fmax_mhz": 99.06,
+        "tt_wns_ns": -0.9589,
+        "tt_tns_ns": -2571.6855,
+        "tt_fmax_mhz": 167.82,
+        "ff_hold_wns_ns": -0.2531,
+        "dangling_output_purge": {
+          "dangling_cells_removed": 0,
+          "empty_nets_removed": 0
+        }
+      },
+      "wall_s": 725.8
+    },
+    "stage4_grt_base_pure_hs": {
+      "sc_lib": "pure sky130_fd_sc_hs (0 custom cells, 0 DRC-excluded cells)",
+      "routed_nets": 258016,
+      "total_vias": 1699425,
+      "total_wirelength_um": 29661408,
+      "metal_usage_pct_total": 38.05,
+      "total_overflow": 4,
+      "tt_fmax_mhz": 164.79,
+      "tt_wns_ns": -1.0684,
+      "tt_tns_ns": -3124.4941,
+      "ss_fmax_mhz": 96.69,
+      "ss_wns_ns": -5.3423,
+      "ff_hold_wns_ns": -0.1993,
+      "note": "Internal reg2reg FF hold +0.04 ns MET; output-port FF hold (-0.199 ns) closed in Stage 4E/4H/4I via BTerm buffer insertion",
+      "wall_s": 621.79
+    },
+    "stage4e_pure_hs_cold_verified": {
+      "verification_mode": "Fresh cold-process OpenROAD read_db -> global_route -> estimate_parasitics -global_routing",
+      "sc_lib": "pure sky130_fd_sc_hs (0 custom cells, 0 DRC-excluded cells)",
+      "tt_fmax_mhz": 162.88,
+      "tt_wns_ns": -1.1396,
+      "tt_tns_ns": -3020.4966,
+      "tt_hold_wns_ns": 0.0968,
+      "ss_fmax_mhz": 96.78,
+      "ss_wns_ns": -5.3323,
+      "ss_tns_ns": -85179.0779,
+      "ss_hold_wns_ns": -0.0383,
+      "ff_fmax_mhz": 235.71,
+      "ff_wns_ns": 0.7575,
+      "ff_tns_ns": 0.0,
+      "ff_hold_wns_ns": 0.0385,
+      "metal_usage_pct_total": 38.1,
+      "max_h_overflow": 0,
+      "max_v_overflow": 1,
+      "total_overflow": 4,
+      "metal_usage_pct": {
+        "li1": 0.0,
+        "met1": 49.9,
+        "met2": 46.21,
+        "met3": 25.6,
+        "met4": 18.31,
+        "met5": 10.33
+      },
+      "overflow_by_layer": {
+        "li1": 0,
+        "met1": 0,
+        "met2": 0,
+        "met3": 0,
+        "met4": 4,
+        "met5": 0
+      },
+      "total_wirelength_um": 29682828,
+      "total_vias": 1699636,
+      "routed_nets": 258120,
+      "signoff_160mhz_tt_wns_ns": 0.1104,
+      "signoff_160mhz_tt_tns_ns": 0.0,
+      "wall_s": 1029.3
+    },
+    "stage4h_ck12_pass1_cold_verified": {
+      "verification_mode": "Fresh cold-process OpenROAD read_db -> global_route -> estimate_parasitics -global_routing",
+      "sc_lib": "sky130_fd_sc_hs + surgical sky130_ck12_hs 12T custom cell ECO (Pass 1, 0 useful skew)",
+      "tt_fmax_mhz": 164.55,
+      "tt_wns_ns": -1.0773,
+      "tt_tns_ns": -1758.2559,
+      "tt_hold_wns_ns": 0.1076,
+      "ss_fmax_mhz": 97.2,
+      "ss_wns_ns": -5.2878,
+      "ss_tns_ns": -82116.1616,
+      "ss_hold_wns_ns": 0.0565,
+      "ff_fmax_mhz": 232.31,
+      "ff_wns_ns": 0.6954,
+      "ff_tns_ns": 0.0,
+      "ff_hold_wns_ns": 0.0575,
+      "metal_usage_pct_total": 38.15,
+      "max_h_overflow": 0,
+      "max_v_overflow": 1,
+      "total_overflow": 4,
+      "metal_usage_pct": {
+        "li1": 0.0,
+        "met1": 49.98,
+        "met2": 46.37,
+        "met3": 25.68,
+        "met4": 18.11,
+        "met5": 10.16
+      },
+      "overflow_by_layer": {
+        "li1": 0,
+        "met1": 0,
+        "met2": 0,
+        "met3": 0,
+        "met4": 4,
+        "met5": 0
+      },
+      "total_wirelength_um": 29729383,
+      "total_vias": 1702471,
+      "routed_nets": 258171,
+      "stdcell_instances": 257286,
+      "drc_excluded_cells": 0,
+      "buf_1_count": 0,
+      "signoff_160mhz_tt_wns_ns": 0.1727,
+      "signoff_160mhz_tt_tns_ns": 0.0,
+      "signoff_166p7mhz_tt_wns_ns": -0.0773,
+      "signoff_166p7mhz_tt_tns_ns": -0.0773,
+      "ck12_custom_cells_total": 480,
+      "ck12_custom_cells_pct": 0.187,
+      "ck12_breakdown": {
+        "sky130_ck12_buf_16": 155,
+        "sky130_ck12_dfxtp_fast": 315,
+        "sky130_ck12_dfrtp_fast": 10,
+        "sky130_ck12_dfstp_fast": 0
+      },
+      "wall_s": 1079.8
+    },
+    "stage4i_ck12_final_170mhz_cold_verified": {
+      "verification_mode": "Fresh cold-process OpenROAD read_db -> global_route -> estimate_parasitics -global_routing (zero in-session replace_cell STA cache artifacts)",
+      "sc_lib": "sky130_fd_sc_hs + surgical sky130_ck12_hs 12T custom cell ECO + 1x clkbuf_8 local useful skew on u_tage_scl/_57864_",
+      "check_placement_errors": 0,
+      "post_grt_power_160mhz_tt_act12_mw": 1149.3,
+      "raw_32bit_wire_ceiling_gbps": 5.454,
+      "tt_fmax_mhz": 170.44,
+      "tt_wns_ns": -0.8672,
+      "tt_tns_ns": -1680.6871,
+      "tt_hold_wns_ns": 0.1146,
+      "ss_fmax_mhz": 98.33,
+      "ss_wns_ns": -5.1701,
+      "ss_tns_ns": -82000.9978,
+      "ss_hold_wns_ns": 0.054,
+      "ff_fmax_mhz": 232.39,
+      "ff_wns_ns": 0.6968,
+      "ff_tns_ns": 0.0,
+      "ff_hold_wns_ns": 0.0627,
+      "metal_usage_pct_total": 38.12,
+      "max_h_overflow": 0,
+      "max_v_overflow": 1,
+      "total_overflow": 4,
+      "metal_usage_pct": {
+        "li1": 0.0,
+        "met1": 49.93,
+        "met2": 46.26,
+        "met3": 25.69,
+        "met4": 18.22,
+        "met5": 10.2
+      },
+      "overflow_by_layer": {
+        "li1": 0,
+        "met1": 0,
+        "met2": 0,
+        "met3": 0,
+        "met4": 4,
+        "met5": 0
+      },
+      "total_wirelength_um": 29704204,
+      "total_vias": 1701980,
+      "routed_nets": 258179,
+      "stdcell_instances": 257294,
+      "drc_excluded_cells": 0,
+      "buf_1_count": 0,
+      "signoff_160mhz_tt_wns_ns": 0.3828,
+      "signoff_160mhz_tt_tns_ns": 0.0,
+      "signoff_166p7mhz_tt_wns_ns": 0.1328,
+      "signoff_166p7mhz_tt_tns_ns": 0.0,
+      "ck12_custom_cells_total": 530,
+      "ck12_custom_cells_pct": 0.206,
+      "ck12_breakdown": {
+        "sky130_ck12_buf_16": 182,
+        "sky130_ck12_dfxtp_fast": 321,
+        "sky130_ck12_dfrtp_fast": 27,
+        "sky130_ck12_dfstp_fast": 0
+      },
+      "wall_s": 1049.6
+    }
+  },
+  "silicon_linux5_boot_projection": {
+    "linux5_busybox_baseline_cycles": 148762121,
+    "linux5_busybox_retired_insns": 55926860,
+    "source_catalog": "results/catalog/linux5_full_boot.json",
+    "clock_only_baseline_cycles_tt_170_44mhz_s": 0.873,
+    "clock_only_baseline_cycles_ss_98_33mhz_s": 1.513,
+    "clock_only_baseline_cycles_ff_232_39mhz_s": 0.64,
+    "v1_4_8m_ipc_gain_vs_v1_2_pct": 16.54,
+    "v1_4_projected_cycles_scaling_8m_ipc": 127649000,
+    "v1_4_projected_tt_170_44mhz_s": 0.749,
+    "note": "Exact baseline cycles (148.76M) give 0.873s TT / 1.513s SS / 0.640s FF; scaling by measured v1.4 Linux 8M IPC gain (+16.5% vs v1.2.1) projects ~0.749s TT."
+  },
+  "signoff_catalog": "results/catalog/v1_4_signoff_power_ir_antenna.json",
+  "plots": {
+    "plan_c10_post_grt_layout": "results/plots/sky130_v14_hs_plan_c10_post_grt.png",
+    "signoff_power_ir_antenna": "results/plots/sky130_v14_signoff_power_ir_antenna.png"
+  }
+}

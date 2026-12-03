@@ -35,7 +35,7 @@ struct MbistStatus {
   bool     busy;
   uint8_t  fail_phase;
   uint16_t fail_addr;
-  uint8_t  fail_mask;
+  uint16_t fail_mask;
   uint32_t raw;
 };
 
@@ -46,8 +46,8 @@ static MbistStatus decode_status(uint32_t w) {
   s.pass       = ((w >> 30) & 1u) != 0u;
   s.busy       = ((w >> 29) & 1u) != 0u;
   s.fail_phase = static_cast<uint8_t>((w >> 24) & 0xFu);
-  s.fail_addr  = static_cast<uint16_t>((w >> 8) & 0x1FFu);
-  s.fail_mask  = static_cast<uint8_t>(w & 0xFFu);
+  s.fail_addr  = static_cast<uint16_t>((w >> 10) & 0x1FFu);
+  s.fail_mask  = static_cast<uint16_t>(w & 0x3FFu);
   return s;
 }
 
@@ -69,6 +69,9 @@ class JtagDftHarness {
     dut_->inj_tage2_mode_i = 0;
     dut_->inj_tage2_addr_i = 0;
     dut_->inj_tage2_mask_i = 0;
+    dut_->inj_ftb0_mode_i  = 0;
+    dut_->inj_ftb0_addr_i  = 0;
+    dut_->inj_ftb0_mask_i  = 0;
     dut_->eval();
   }
 
@@ -82,6 +85,9 @@ class JtagDftHarness {
     dut_->inj_tage2_mode_i = 0;
     dut_->inj_tage2_addr_i = 0;
     dut_->inj_tage2_mask_i = 0;
+    dut_->inj_ftb0_mode_i  = 0;
+    dut_->inj_ftb0_addr_i  = 0;
+    dut_->inj_ftb0_mask_i  = 0;
   }
 
   // Advance simulation by n ticks, toggling clk_i every CLK_HALF_TICKS.
@@ -248,7 +254,7 @@ int main(int argc, char** argv) {
   auto* dut = new Vtb_dft_mbist_jtag();
   JtagDftHarness h(dut);
 
-  std::printf("=== CoreKernel-O2 Lightweight DFT (IEEE 1149.1 JTAG TAP + 8-SRAM MBIST) Testbench ===\n");
+  std::printf("=== CoreKernel-O2 Lightweight DFT (IEEE 1149.1 JTAG TAP + 10-SRAM MBIST) Testbench ===\n");
   h.reset_all();
 
   // --------------------------------------------------------------------------
@@ -301,7 +307,7 @@ int main(int argc, char** argv) {
     bool saw_busy = false;
     MbistStatus st = h.run_mbist_and_poll(busy_cyc, saw_busy);
     double dur_us_160 = static_cast<double>(busy_cyc) / 160.0;
-    std::printf("[Test 3 ] Clean 8-SRAM MBIST: raw=0x%08X done=%d pass=%d busy=%d fail_mask=0x%02X "
+    std::printf("[Test 3 ] Clean 10-SRAM MBIST: raw=0x%08X done=%d pass=%d busy=%d fail_mask=0x%03X "
                 "fail_addr=0x%03X fail_phase=%u | exact_busy_cycles=%llu (%.2f us @ 160 MHz)\n",
                 st.raw, st.done, st.pass, st.busy, st.fail_mask, st.fail_addr, st.fail_phase,
                 static_cast<unsigned long long>(busy_cyc), dur_us_160);
@@ -320,7 +326,7 @@ int main(int argc, char** argv) {
     h.write_mbist_ctrl(0x0); // release hold
     h.advance_ticks(CLK_HALF_TICKS * 30);
     check(dut->dbg_mbist_en_o == 0, "Releasing MBIST_CTRL[1] did not deassert mbist_en");
-    std::printf("[PASS] Test 3: Clean 8-SRAM MBIST PASS + hold/clear controls verified\n");
+    std::printf("[PASS] Test 3: Clean 10-SRAM MBIST PASS + hold/clear controls verified\n");
   }
 
   // --------------------------------------------------------------------------
@@ -392,6 +398,28 @@ int main(int argc, char** argv) {
   }
 
   // --------------------------------------------------------------------------
+  // Test 4D: Deliberate Fault Injection on NEW 2KB SRAM-FTB HI (Macro 8 = bit 8)
+  // --------------------------------------------------------------------------
+  {
+    h.clear_faults();
+    dut->inj_ftb0_mode_i = 1;       // P0+P1 bitcell XOR fault
+    dut->inj_ftb0_addr_i = 0x1D5;   // Upper half of 2KB SRAM-FTB macro (addr >= 256!)
+    dut->inj_ftb0_mask_i = 0x04000000u;
+
+    uint64_t busy_cyc = 0;
+    bool saw_busy = false;
+    MbistStatus st = h.run_mbist_and_poll(busy_cyc, saw_busy);
+    std::printf("[Test 4D] SRAM-FTB HI (2KB, bit 8) fault @ 0x1D5: raw=0x%08X done=%d pass=%d "
+                "fail_mask=0x%03X fail_addr=0x%03X fail_phase=%u\n",
+                st.raw, st.done, st.pass, st.fail_mask, st.fail_addr, st.fail_phase);
+    check(st.done && !st.pass && !st.busy, "Test 4D expected done=1, pass=0");
+    check(st.fail_mask == 0x100, "Test 4D expected fail_mask == 0x100 (Macro 8: SRAM-FTB HI)");
+    check(st.fail_addr == 0x1D5, "Test 4D expected fail_addr == 0x1D5");
+    check(st.fail_phase == 2, "Test 4D expected fail_phase == 2 (March C- R0W1_UP)");
+    std::printf("[PASS] Test 4D: 2KB SRAM-FTB HI fault injection accurately localized\n");
+  }
+
+  // --------------------------------------------------------------------------
   // Test 5A: Byte-Write Mask (wmask0) Leak Fault on I$ Way 0 (Macro 0)
   // --------------------------------------------------------------------------
   {
@@ -449,7 +477,7 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(h.clk_cycles()));
   }
 
-  std::printf("=== ALL DFT (JTAG TAP + 8-SRAM TIMING-SAFE MBIST) TESTS PASSED ===\n");
+  std::printf("=== ALL DFT (JTAG TAP + 10-SRAM TIMING-SAFE MBIST) TESTS PASSED ===\n");
   delete dut;
   return 0;
 }

@@ -11,7 +11,7 @@
 //                                      [2] clear status pulse, [3] reserved)
 //       5'h11 MBIST_STATUS : 32-bit read-only DR
 //                            {done, pass, busy, 1'b0, fail_phase[3:0],
-//                             7'd0, fail_addr[8:0], fail_mask[7:0]}
+//                             5'd0, fail_addr[8:0], fail_mask[9:0]}
 //       5'h1F BYPASS       : 1-bit bypass register (also default for unmapped IRs)
 //   - Clean 2-FF / 3-FF CDC synchronizers between async jtag_tck_i and clk_i domains:
 //       * Toggle-pulse CDC (TCK -> clk_i) for mbist_start & mbist_clear
@@ -45,7 +45,7 @@ module core_jtag_tap #(
   input  logic       mbist_busy_i,
   input  logic       mbist_done_i,
   input  logic       mbist_pass_i,
-  input  logic [7:0] mbist_fail_mask_i,
+  input  logic [9:0] mbist_fail_mask_i,
   input  logic [8:0] mbist_fail_addr_i,
   input  logic [3:0] mbist_fail_phase_i
 );
@@ -99,7 +99,7 @@ module core_jtag_tap #(
   // clk_i -> TCK CDC synchronizers & done-qualified snapshot
   logic [1:0]  busy_sync_tck_q;
   logic [2:0]  done_sync_tck_q;
-  logic [21:0] status_snap_tck_q; // {pass[0], fail_phase[3:0], fail_addr[8:0], fail_mask[7:0]}
+  logic [23:0] status_snap_tck_q; // {pass[0], fail_phase[3:0], fail_addr[8:0], fail_mask[9:0]}
 
   logic [31:0] mbist_status_word;
   logic        tdo_d;
@@ -132,25 +132,25 @@ module core_jtag_tap #(
   always_comb begin
     if (done_sync_tck_q[2]) begin
       mbist_status_word = {
-        1'b1,                     // [31]    mbist_done
-        status_snap_tck_q[21],    // [30]    mbist_pass
-        busy_sync_tck_q[1],       // [29]    mbist_busy
-        1'b0,                     // [28]    reserved
-        status_snap_tck_q[20:17], // [27:24] mbist_fail_phase[3:0]
-        7'd0,                     // [23:17] reserved
-        status_snap_tck_q[16:8],  // [16:8]  mbist_fail_addr[8:0]
-        status_snap_tck_q[7:0]    // [7:0]   mbist_fail_mask[7:0]
+        1'b1,                      // [31]    mbist_done
+        status_snap_tck_q[23],     // [30]    mbist_pass
+        busy_sync_tck_q[1],        // [29]    mbist_busy
+        1'b0,                      // [28]    reserved
+        status_snap_tck_q[22:19],  // [27:24] mbist_fail_phase[3:0]
+        5'd0,                      // [23:19] reserved
+        status_snap_tck_q[18:10],  // [18:10] mbist_fail_addr[8:0]
+        status_snap_tck_q[9:0]     // [9:0]   mbist_fail_mask[9:0]
       };
     end else begin
       mbist_status_word = {
-        1'b0,                     // [31]    mbist_done
-        1'b0,                     // [30]    mbist_pass
-        busy_sync_tck_q[1],       // [29]    mbist_busy
-        1'b0,                     // [28]    reserved
-        4'd0,                     // [27:24] mbist_fail_phase
-        7'd0,                     // [23:17] reserved
-        9'd0,                     // [16:8]  mbist_fail_addr
-        8'd0                      // [7:0]   mbist_fail_mask
+        1'b0,                      // [31]    mbist_done
+        1'b0,                      // [30]    mbist_pass
+        busy_sync_tck_q[1],        // [29]    mbist_busy
+        1'b0,                      // [28]    reserved
+        4'd0,                      // [27:24] mbist_fail_phase
+        5'd0,                      // [23:19] reserved
+        9'd0,                      // [18:10] mbist_fail_addr
+        10'd0                      // [9:0]   mbist_fail_mask
       };
     end
   end
@@ -170,7 +170,7 @@ module core_jtag_tap #(
       hold_tck_q        <= 1'b0;
       busy_sync_tck_q   <= 2'b00;
       done_sync_tck_q   <= 3'b000;
-      status_snap_tck_q <= 22'd0;
+      status_snap_tck_q <= 24'd0;
     end else begin
       tap_state_q <= tap_state_next;
 

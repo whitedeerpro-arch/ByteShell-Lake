@@ -137,10 +137,9 @@
 
 - **真实硅片 Linux 5.0 启动时长推算**：基于 [linux5_full_boot.json](../../results/catalog/linux5_full_boot.json) 实测 `148,762,121` 周期（`55,926,860` 条指令启动至 BusyBox `/ #`），在 9 宏 Post-GRT 实测主频下：**TT `156.94 MHz` 仅需 `0.948 s`（亚秒级完成 Linux 5.0 全程启动）**，SS `92.06 MHz` 为 `1.616 s`，FF `234.80 MHz` 为 `0.634 s`。
 - **硅片徽标硬宏（`sky130_ck_agy_logo`）**：`312.0 × 299.7 µm`（`0.0935 mm²`，`403` 个 `met5` + `100` 个 `met4` 矩形，LEF `CLASS BLOCK` 含 `li1–met5` OBS，生成与自检脚本 [build_logo_macro.py](../../lib/sky130_ck_agy_logo/build_logo_macro.py)），通过 **Magic `drc(full)=0`** 全规则签核，精确落位 NE 空位 `(2640.24, 2264.40) µm`（`FIRM`, `R0`）。
-- **Post-CTS & 9 宏 Post-GRT 版图与 3D 预览出图**：
+- **Post-CTS & 9 宏 Post-GRT 版图出图**：
   - 9 宏含徽标子系统分色硅片版图：[sky130_v12_hs_plan_c_logo_layout.png](../../results/plots/sky130_v12_hs_plan_c_logo_layout.png)（清理前 8 宏对照：[sky130_v12_hs_plan_c_post_grt.png](../../results/plots/sky130_v12_hs_plan_c_post_grt.png)）
   - `sky130_ck_agy_logo` `met5/met4` 掩膜微距特写：[sky130_ck_agy_logo_closeup.png](../../results/plots/sky130_ck_agy_logo_closeup.png)
-  - 3D 乱序执行可视化预览网格：[video_ooo_3d_preview_grid.png](../../results/plots/video_ooo_3d_preview_grid.png)
 
 ---
 
@@ -223,3 +222,60 @@
 | **裸机 + 架构合规 + M0 + DFT** | `iss_smoke` / `priv_sv32` / `ooo_stress` / `6/6 DFT` | **全绿**（含 `arch_compliance_test` `diff_err=0`、`test-m0`、`test-dft 6/6`、`lint-soc 0W`、`sv2v PASS`） | 同左 | PASS |
 | **SKY130A 12T `hs` Post-Synth** | `242,906` cells (`2.956 mm²`), `8` OpenRAM | **`267,182` cells (`3.2087 mm²`, `3,788` `dfrtp`), `8` OpenRAM (`0` 新宏, `0` DRC-excl)** | `286,910` cells (`3.472 mm²`), `8` OpenRAM | PASS ([STA JSON](../../results/catalog/v1_3_sky130_hs_synth_sta.json)) |
 | **3-Corner Post-Synth OpenSTA (`TT / SS / FF`)** | `188.5 / 107.1 / 288.6 MHz` (Hold MET) | **`178.3 / 99.7 / 275.8 MHz`** (**三角 Hold 全 MET**, TT TNS `-251.4 ns`) | `174.3 / 98.1 / 270.3 MHz` *(优化前)* | 24 项整片修雷零主频退化，瓶颈仍在 `u_ifu` |
+
+---
+
+## 9. v1.4 `8 KB` OpenRAM 预测器升级（`2×2KB` 512 项全宽 SRAM-FTB + `pred-lab` DataSC + Mini-MP-SC + 10 宏 MBIST）实测台账
+
+> 唯一机器可读真源：[bpu_v14_uvm_coverage.json](../../results/catalog/bpu_v14_uvm_coverage.json)、[difftest_v1_4_arch_compliance.json](../../results/catalog/difftest_v1_4_arch_compliance.json)、[difftest_v1_4_linux_1m.json](../../results/catalog/difftest_v1_4_linux_1m.json)、[difftest_v1_4_linux_8m.json](../../results/catalog/difftest_v1_4_linux_8m.json)、[v1_4_sky130_hs_synth_sta.json](../../results/catalog/v1_4_sky130_hs_synth_sta.json)、[v1_4_sky130_hs_plan_c10_grt.json](../../results/catalog/v1_4_sky130_hs_plan_c10_grt.json)、[v1_4_signoff_power_ir_antenna.json](../../results/catalog/v1_4_signoff_power_ir_antenna.json)；10 宏硅片版图：[sky130_v14_hs_plan_c10_post_grt.png](../../results/plots/sky130_v14_hs_plan_c10_post_grt.png)，6 面板物理签核总图：[sky130_v14_signoff_power_ir_antenna.png](../../results/plots/sky130_v14_signoff_power_ir_antenna.png)。**I$/D$ 保持 100% 不变**（`4×2KB = 8 KB`），全芯 OpenRAM 为 `10` 颗（`6×2KB + 4×1KB = 16 KB`，综合 bitcell 利用率 **`98.4%`**）。
+
+### 9.1 架构与 DFT / 物理流同步升级
+- **`2×2KB` `512` 项全宽 64b OpenRAM SRAM-FTB（[core_bpu_ubtb.sv](../../rtl/frontend/core_bpu_ubtb.sv)）**：容量相对 v1.3（`64` 项 FF-FTB）暴涨 **`8×`**；双射索引 `pc[8:0] ^ pc[17:9]` + `22b` 标签（`0%` PC 别名）+ 完整 `31b` 目标地址（跨 MB 内核跳转零截断），bitcell 利用率 `93.8%`（`60/64b`）；512 拍 MBIST-safe 清零 FSM、单拍整字写零 RMW、`meta[62]` 精准幽灵毒杀（直行块零误清）、零组合 `negedge` 捕获与 P0W/P1R 同址冲突保护；删去 64 项 FF-FTB 使全芯标准单元反降 **`-17,433` 颗（`-0.170 mm²`）**。
+- **`pred-lab` DataSC + M3 `Mini-MP-SC` 6 表早读 SC（[core_bpu_tage_scl.sv](../../rtl/frontend/core_bpu_tage_scl.sv)、[core_midend_backend.sv](../../rtl/backend/core_midend_backend.sv)）**：
+  - Backend `cdb_wb` 写回口旁路纯组合 ~40 门 `rv32_digest_10b(v32)` 并经 1 级触发器打拍，仅拉 **`13` 根跨区线**（`valid + is_load + is_a0 + dig[9:0]`，**0 新增 PRF 读口**）进入 BPU 驱动 `SC_DataMerged`（LoadVal > `a0` > `Seq-RBias >>> 1` 三级通道，精确预测期索引经 `meta[63,23:19,14]` 无损透传至提交训练）；
+  - M3 `Mini-MP-SC`（`32×6b` 局部历史 `LHT` + `6b` 粗粒度 `Blurry Path`）将 LHT 读前移至 S1 打拍（仅 +6 FF）彻底消除 S2 `32:1 → 64:1` 串联，6 表 SC 仍零新增 S2 晚路径级数。
+- **10 宏并行 MBIST & JTAG TAP（[core_mbist_ctrl.sv](../../rtl/dft/core_mbist_ctrl.sv)、[core_jtag_tap.sv](../../rtl/dft/core_jtag_tap.sv)）与 Plan C 10 宏布局（[run_incremental_flow.py](../../pnr/run_incremental_flow.py)）**：扩展至 `10` 通道（`0..1=I$`, `2..3=D$`, `4..7=TAGE`, `8..9=SRAM-FTB`），并行总测试时长不变（`10,756` 拍 / `67.22 µs @ 160 MHz`），新增 **Test 4D（Macro #8 SRAM-FTB HI 故障 `fail_mask=0x100 @ 0x1D5`）** 达成 **7/7 DFT 全绿**。
+
+### 9.2 全门禁实测对比（`v1.2.1` → `v1.3` → **`v1.4`**）
+
+| 验证 / 综合项 | `v1.2.1` (`32-FTB`, 8 宏) | `v1.3` (`64-FTB`, 8 宏) | **`v1.4` (`512` 项 SRAM-FTB + DataSC + Mini-MP, 10 宏)** | 相对 `v1.3` / `v1.2.1` 收益 |
+|---|---:|---:|---:|---|
+| **Block A UVM 覆盖率** (`OPENRAM_NEGEDGE`) | — | `55 / 55 (100%)` | **`61 / 61 (100.00%)`**（全芯 **`292 / 292`**，0 错 / 0 冲突） | 新增 6 项 SRAM-FTB/DataSC/Mini-MP 交叉仓全闭环 |
+| **Linux 5.0 1M 锁步** (`diff_err=0`) | `1,789,547` cyc / `IPC 0.5588`<br>`94.27%` / `MPKI 10.83` | `1,722,025` cyc / `IPC 0.5807`<br>`97.24%` / `MPKI 5.21` | **`1,680,344` cyc / `IPC 0.5951`**<br>**`98.38%` / `MPKI 3.05`** (`BR 2.35`, `ICALL 93.67%`, `RET 99.97%`) | **MPKI `-41.5%` / `-71.8%`**，IPC `+2.5%` / `+6.5%` |
+| **Linux 5.0 8M 锁步** (`diff_err=0`) | `17,412,762` cyc / `IPC 0.4594`<br>`80.94%` / `MPKI 35.22` | `16,109,723` cyc / `IPC 0.4966`<br>`89.75%` / `MPKI 18.74` (`ICALL 57.15%`, `ifu_r 193k`) | **`14,942,578` cyc / `IPC 0.5354`**<br>**`94.09%` / `MPKI 10.71`** (`BR 8.44`, **`ICALL 81.52%`**, `RET 99.60%`, `ifu_r 78.8k`) | **MPKI `-42.8%` / `-69.6%`**，**IPC `+7.8%` / `+16.5%`**，少跑 **`117` 万拍**，`ICALL +24.4%`，`ifu_r -59.2%` |
+| **裸机 + 架构合规 + M0 + DFT + `sv2v`** | 6/6 DFT | 6/6 DFT + 合规 PASS | **7/7 10-SRAM DFT** + 4 套裸机/合规 `diff_err=0` + `bpu_ftq_tb (0/1)` + `lint-soc 0W` + `sv2v PASS` | 全绿（VCS 本机许可仍离线，UVM 套件端口同步） |
+| **SKY130A 12T `hs` StdCell / OpenRAM** | `242,906` (`2.956 mm²`)<br>8 宏 (`1.901 mm²`) = `4.857 mm²` | `267,182` (`3.2087 mm²`)<br>8 宏 (`1.9010 mm²`) = `5.1097 mm²` | **`249,749` (`3.0389 mm²`, `-17.4k` cells, `-3,039` FFs)**<br>**10 宏 (`2.4701 mm²`) = 总有源 `5.5090 mm²`**（`0` DRC-excl / `0` `buf_1`） | StdCell 反减 `-5.3%`，总有源面积仅 **`+0.399 mm²` (`+7.8%`)** |
+| **3-Corner Post-Synth OpenSTA (`TT / SS / FF`)** | `188.5 / 107.1 / 288.6 MHz` | `178.3 / 99.7 / 275.8 MHz`<br>TT TNS `-251.4 ns` | **`178.3 / 99.7 / 275.8 MHz`**<br>**TT TNS `-110.6 ns` (`-56.0%`!)**，三角 Hold 全 MET (`+0.123 / +0.160 / +0.113 ns`) | **主频 0 退化**，BPU 退出关键路径，TT TNS 骤降过半 |
+
+### 9.3 10 宏 Plan C-10 `170.44 MHz` 冷启动 Post-GRT 与全套物理签核台账
+
+- **Plan C-10 物理版图架构（`3650 × 3250 µm = 11.8625 mm²`，`10` 颗 OpenRAM = `2.4701 mm²`，`PDN-0042 = 0 / PDN-0040 = 0`）**：
+  - NW `2×2` `4×1KB` TAGE + North-Center `2×2KB` SRAM-FTB（`R180` 面向 TAGE 与 BPU/FTQ 主区）+ SW `2×2KB` L1 I$ + SE `2×2KB` L1 D$；
+  - 新增 **6 块外周宏背禁布缝 `dbBlockage`**（杜绝标准单元落入 683 µm 宏背面窄缝引发 8–9 mm 绕行）、**全无遮挡 IO 窗口**（`imem` 西侧主脊、`dmem` 南侧通道、`clk/rst` 越过 FTB 东侧直降核心区）、`global_placement` 前置悬空单元清理（`-6,865` 颗）、`-routability_driven -timing_driven`（`TargetDensity=0.52`）、完整 `cpu_rst_n` 复位树与 `u_mbist_ctrl` 2-cycle 工厂测试多周期约束；
+  - 3D 绕线溢出仅 **`4`**（`li1=0, met1=0, met2=0, met3=0, met4=4, met5=0`），总金属利用率 **`38.12%`**（`met1 49.9% / met2 46.3% / met3 25.7% / met4 18.2% / met5 10.2%`），总绕线长 **`29.704 m`**（`1,701,980` 过孔，`258,179` 信号网）。
+
+- **全阶段与独立冷启动复验 Post-GRT 实测演进（显式 SKY130A OpenRAM derate `1.85× SS / 1.00× TT / 0.65× FF`、`0` DRC 禁用单元、`0` `buf_1`、`check_placement == 0`）**：
+
+| 检查点 | 定制单元占比 | 3D 溢出 / 线长 / 金属利用率 | **TT Post-GRT** (`1.00×` SRAM) | **`160 MHz` (`T=6.25ns`) / `166.7 MHz` 签核** | **SS Post-GRT** (`1.85×` SRAM) | **FF Post-GRT** (`0.65×` SRAM) | 3-Corner Hold (`TT / SS / FF`) | 32-bit 线速 / Linux 5.0 启动 |
+|---|---:|---|---:|---|---:|---:|---|---|
+| **Stage 2 Place / Repair** | `0` (`0%`) | Placement RC | `64.80 → 150.53 MHz` | — | `29.31 → 85.68 MHz` | — | FF `+0.111 ns` | — |
+| **Stage 3 Post-CTS** (`39,245` sinks) | `0` (`0%`) | Placement RC (`5,910` clk nets) | `167.82 MHz` (`-0.959 ns`) | — | `99.06 MHz` | — | — | — |
+| **Stage 4 GRT 基线 (Pure `hs`)** | `0` (`0%`) | `4` / `29.66 m` / `38.05%` | `164.79 MHz` (`-1.068 ns`) | — | `96.69 MHz` | `232.14 MHz` | 内部 `+0.04 ns`（输出口 `-0.20 ns` 待补） | — |
+| **Stage 4E Pure `hs` 冷复验** | `0` (`0%`) | `4` / `29.68 m` / `38.10%` | **`162.88 MHz`** (`-1.140 ns`) | `160M` **PASS (`+0.110 ns`, `TNS=0`)** | `96.78 MHz` | `235.71 MHz` (`TNS=0`) | `+0.097 / -0.038 / +0.039 ns` | `5.21 Gbps` |
+| **Stage 4H `hs+ck12` 一阶冷复验** | `480` (`0.187%`) | `4` / `29.73 m` / `38.15%` | **`164.55 MHz`** (`-1.077 ns`, TNS `-41.8%`) | `160M` **PASS (`+0.173 ns`, `TNS=0`)** | `97.20 MHz` | `232.31 MHz` (`TNS=0`) | **全角 MET** (`+0.108 / +0.057 / +0.058 ns`) | `5.27 Gbps` |
+| **Stage 4I `hs+ck12` 终版冷复验** | **`530` (`0.206%`)**<br>(`182 buf_16 + 321 dfxtp + 27 dfrtp`) | **`4`** / `29.70 m` / **`38.12%`** | **`170.44 MHz`** (`-0.867 ns`, TNS `-1,681 ns`) | `160M` **PASS (`+0.383 ns`, `TNS=0`)**<br>`166.7M` **PASS (`+0.133 ns`, `TNS=0`)** | **`98.33 MHz`** (`-5.170 ns`) | **`232.39 MHz`** (`+0.697 ns`, `TNS=0`) | **全角 MET (`+0.115 / +0.054 / +0.063 ns`)** | **`5.45 Gbps`** / **`0.873 s` 基线拍**<br>（按 v1.4 8M IPC `+16.5%` 折算 **`~0.749 s`**） |
+
+- **全套物理签核汇总（基于 `04i` `170.44 MHz` 冷复验库，在 `160.0 MHz` 真实 3D Post-GRT 寄生下由 OpenSTA + OpenROAD PSM + PDK TLEF/LEF 实测）**：
+  - **多活性 3 角全芯功耗（已原生计入全部 10 颗 OpenRAM 共 `77.93 mW / 6.78%`，零重复计算）**：
+    - `TT 25°C 1.80V`：`act=0.08` **`985.3 mW`**、`act=0.12` **`1,149.3 mW`**（`857.1` 内耗 + `292.1` 翻转 + `0.173` 漏电）、`act=0.20` **`1,478.2 mW`**；
+    - `SS 100°C 1.60V`：`act=0.12` **`1,108.4 mW`**（漏电 `182.1 mW`）、`act=0.20` **`1,370.5 mW`**；
+    - `FF -40°C 1.95V`：`act=0.12` **`1,565.0 mW`**（漏电 `254.4 mW`）、`act=0.20` **`1,943.2 mW`**；
+    - 子系统归因（`160 MHz TT act=0.12`）：CTS+Top `326.8 mW (28.4%)`、BPU 8KB `261.0 mW (22.7%, 含 TAGE 24.7 + FTB 17.8 mW)`、Backend OoO `247.4 mW (21.5%)`、MemBlock/D$ `163.4 mW (14.2%, 含 D$ 17.8 mW)`、I$ `62.2 mW (5.4%, 含 I$ 17.7 mW)`、FTQ `61.4 mW (5.3%)`、IFU+IBuf `27.1 mW (2.4%)`。
+  - **静态 IR Drop & EM（`160 MHz TT act=0.12 = 1.149 W`，全场景 `0` 浮空电源条，预算 `<5% VDD = 90 mV`）**：
+    - **场景 A（Flip-Chip C4 96-Bump · 基线 PDN）**：`VPWR` 最坏 **`65.5 mV`（`3.64% VDD`）** / 均值 `9.66 mV` / EM `10.9 mA`；`VGND` 最坏 **`51.7 mV`（`2.87% VDD`）** / EM `10.9 mA` → **PASS**；
+    - **场景 B1（Wire-Bond 26-Pad 周界 · 基线细网格）**：`VPWR` 最坏 `286.0 mV (15.89% VDD)`、`VGND` `272.0 mV (15.11% VDD)` → FAIL（证明 `11.86 mm²` 线焊封装必须加固 PDN）；
+    - **场景 B2（Wire-Bond 同 26-Pad 周界 · 加固 PDN：`4.0 µm` 核环 + `met4 2.8/20 µm` + `met5 4.0/18 µm`）**：`VPWR` 最坏 **`68.3 mV`（`3.79% VDD`，较 B1 `-76.1%`）** / 均值 `35.4 mV` / EM `78.3 mA`；`VGND` 最坏 **`66.7 mV`（`3.71% VDD`，`-75.5%`）** / EM `76.7 mA` → **PASS**。
+  - **3D Post-GRT 天线效应全芯审计（`258,179` 信号网）**：无二极管超 PAR 400 风险网 `5,280` 条（`2.045%`，其中 2 条超长网需 `2×` 二极管），总计 **`5,282` 颗 `sky130_fd_sc_hs__diode_2`**（`16,885.5 µm²` = 芯片面积 **`0.1423%`**）即可实现 **`0` 残留违例**（配合实测 `core_alu` Stage-5 DRT `3→0` 真实闭环证明）。
+- **10 宏硅片版图与 6 面板物理签核总图**：
+  - 10 宏 Plan C-10 子系统分色硅片版图：[sky130_v14_hs_plan_c10_post_grt.png](../../results/plots/sky130_v14_hs_plan_c10_post_grt.png)
+  - 功耗 / 静态 IR Drop & EM / 258k 网天线 6 面板签核总图：[sky130_v14_signoff_power_ir_antenna.png](../../results/plots/sky130_v14_signoff_power_ir_antenna.png)

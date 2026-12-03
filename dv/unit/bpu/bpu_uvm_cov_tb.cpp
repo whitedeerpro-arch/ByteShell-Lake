@@ -132,6 +132,11 @@ struct BpuSeqItem {
   uint8_t  comm_br_taken     = 0;
   uint8_t  comm_br_mispred   = 0;
   uint32_t comm_target_pc[2] = {0, 0}; // 31-bit halfword PC[31:1]
+
+  bool     wb_dig_valid      = false;
+  bool     wb_dig_is_load    = false;
+  bool     wb_dig_is_a0      = false;
+  uint16_t wb_dig_data       = 0;      // 10-bit rv32_digest_10b
 };
 
 struct BpuMonEvent {
@@ -248,6 +253,14 @@ public:
     add_bin("cg_storm_microarch_cross", "cross_s3_override_x_train_valid", 5);
     add_bin("cg_storm_microarch_cross", "cross_double_commit_x_br_redir", 5);
     add_bin("cg_storm_microarch_cross", "post_storm_zero_ras_ghr_drift", 1);
+
+    // CG9: v1.4 2x2KB 512-Entry Full-64b SRAM-FTB + pred-lab DataSC + Mini-MP-SC (6 bins)
+    add_bin("cg_v14_sram_ftb_datasc", "sram_ftb_512_gt128_capacity_hit", 1);
+    add_bin("cg_v14_sram_ftb_datasc", "sram_ftb_long_dist_target_gt128kb", 1);
+    add_bin("cg_v14_sram_ftb_datasc", "sram_ftb_meta62_ghost_poison_safe", 1);
+    add_bin("cg_v14_sram_ftb_datasc", "datasc_loadval_channel_converged", 1);
+    add_bin("cg_v14_sram_ftb_datasc", "datasc_a0_and_seqring_exercised", 10);
+    add_bin("cg_v14_sram_ftb_datasc", "minimp_lht_and_blurry_exercised", 1);
   }
 
   void hit(const std::string& group, const std::string& name, uint64_t inc = 1) {
@@ -603,6 +616,10 @@ public:
     dut_->comm_br_taken_i      = 0;
     dut_->comm_br_mispred_i    = 0;
     dut_->comm_target_pc_i     = 0;
+    dut_->wb_dig_valid_i       = 0;
+    dut_->wb_dig_is_load_i     = 0;
+    dut_->wb_dig_is_a0_i       = 0;
+    dut_->wb_dig_data_i        = 0;
   }
 
   void reset(int rst_cycles = 5, bool wait_sram_clear = true) {
@@ -617,9 +634,9 @@ public:
     scb_.on_reset();
 
     if (wait_sram_clear) {
-      // Let 256-cycle TAGE OpenRAM reset-clear FSM finish cleanly while holding IFU stalled,
-      // then trap_flush cleanly to RESET_PC so FTQ starts empty!
-      for (int i = 0; i < 260; ++i) {
+      // Let 512-cycle SRAM-FTB + 256-cycle TAGE OpenRAM reset-clear FSMs finish cleanly while
+      // holding IFU stalled, then trap_flush cleanly to RESET_PC so FTQ starts empty!
+      for (int i = 0; i < 520; ++i) {
         raw_tick();
       }
       BpuSeqItem tf{};
@@ -663,6 +680,11 @@ public:
     uint64_t t0 = static_cast<uint64_t>(item.comm_target_pc[0] & 0x7FFFFFFFU);
     uint64_t t1 = static_cast<uint64_t>(item.comm_target_pc[1] & 0x7FFFFFFFU);
     dut_->comm_target_pc_i     = (t1 << 31) | t0;
+
+    dut_->wb_dig_valid_i       = item.wb_dig_valid ? 1 : 0;
+    dut_->wb_dig_is_load_i     = item.wb_dig_is_load ? 1 : 0;
+    dut_->wb_dig_is_a0_i       = item.wb_dig_is_a0 ? 1 : 0;
+    dut_->wb_dig_data_i        = item.wb_dig_data & 0x3FFU;
 
     uint16_t rd_pack = static_cast<uint16_t>(
         ((item.pc_rd_idx[3] & 0xFU) << 12) |
@@ -806,6 +828,7 @@ struct RunKnobs {
   bool     inject_stalls       = false;
   bool     inject_bp_bursts    = false;
   bool     inject_trap_flushes = false;
+  bool     inject_wb_dig       = false;
   uint32_t rng_seed            = 0x20261203U;
   uint64_t min_cycles          = 0;
 };
@@ -890,6 +913,17 @@ RunMetrics run_stateful_program(BpuDriver& drv,
     }
     if (pipe.size() >= 10) ifu_rdy = false;
     item.ifu_req_ready = ifu_rdy;
+
+    if (knobs.inject_wb_dig && ((rng.next() & 3U) == 0U)) {
+      uint32_t r = rng.next();
+      item.wb_dig_valid   = true;
+      item.wb_dig_is_load = ((r & 3U) == 0U);
+      item.wb_dig_is_a0   = ((r & 3U) == 1U);
+      item.wb_dig_data    = static_cast<uint16_t>((r >> 4) & 0x3FFU);
+      if (item.wb_dig_is_a0 || (!item.wb_dig_is_load && !item.wb_dig_is_a0)) {
+        cov.hit("cg_v14_sram_ftb_datasc", "datasc_a0_and_seqring_exercised");
+      }
+    }
 
     // 1. ROB Commit decision (0, 1, or 2 blocks)
     bool do_comm0 = false;
@@ -1092,6 +1126,7 @@ public:
     seq6_multi_branch_ooo_same_ftq_non_clobber();
     seq7_loop_phase_change_and_gt1023_overflow();
     seq8_long_5000plus_constrained_random_storm();
+    seq9_v14_sram_ftb_512_datasc_minimp();
   }
 
   const std::vector<SeqReport>& reports() const { return reports_; }
@@ -2155,6 +2190,7 @@ private:
     storm_knobs.inject_stalls       = true;
     storm_knobs.inject_bp_bursts    = true;
     storm_knobs.inject_trap_flushes = true;
+    storm_knobs.inject_wb_dig       = true;
     storm_knobs.rng_seed            = 0xDEADBEEFU;
     storm_knobs.min_cycles          = 6000; // Guarantee > 5,000 cycles!
 
@@ -2273,6 +2309,221 @@ private:
     reports_.push_back({"seq8_long_5000plus_constrained_random_storm", true, cyc, oss.str()});
   }
 
+  // --------------------------------------------------------------------------
+  // SEQ 9: v1.4 512-Entry Full-64b SRAM-FTB + pred-lab DataSC + Mini-MP-SC Proof
+  // --------------------------------------------------------------------------
+  void seq9_v14_sram_ftb_512_datasc_minimp() {
+    std::cout << "[SEQ 9] v1.4 512-Entry SRAM-FTB (>128 Sites + >128KB Target + meta[62] Poison) + DataSC + Mini-MP...\n";
+    drv_.reset(5, true);
+    uint64_t c0 = drv_.cycles();
+
+    // 9A: 160 distinct always-taken conditional branches (2.5x larger than old 64-entry FF-FTB,
+    //     10x larger than 16-entry uBTB!) + a long-distance >1.6MB jump (0x8000 -> 0xD0000)!
+    struct CapSt {
+      uint32_t pc = 0x8000U;
+    } cst;
+    auto cap_step = [](CapSt& s) -> ProgramBlock {
+      ProgramBlock pb{};
+      const uint32_t pc = s.pc;
+      if (pc >= 0x8000U && pc < 0x8000U + 160U * 4U) {
+        uint32_t idx = (pc - 0x8000U) >> 2;
+        pb.has_cfi  = true;
+        pb.cfi_type = CFI_BR;
+        pb.cfi_off  = 0;
+        pb.is_rvc   = false;
+        pb.taken    = true;
+        if (idx == 159U) {
+          pb.target = 0xD0000U;
+        } else {
+          pb.target = 0x8000U + (idx + 1U) * 4U;
+        }
+      } else if (pc == 0xD0000U) {
+        pb.has_cfi  = true;
+        pb.cfi_type = CFI_JAL;
+        pb.cfi_off  = 0;
+        pb.is_rvc   = false;
+        pb.taken    = true;
+        pb.target   = 0x8000U;
+      } else {
+        pb.has_cfi = false;
+        pb.cfi_type = CFI_NONE;
+      }
+      return pb;
+    };
+    (void)run_stateful_program(drv_, scb_, cov_, cst, 483, cap_step);
+    auto m_cap = run_stateful_program(drv_, scb_, cov_, cst, 322, cap_step);
+    double cap_acc = 100.0 * (1.0 - static_cast<double>(m_cap.mispreds) /
+                                        static_cast<double>(m_cap.committed_blks));
+    scb_.check_cond(cap_acc >= 98.0,
+                    "512-entry SRAM-FTB failed >=98% accuracy across 160 branches + far target! acc=" +
+                        std::to_string(cap_acc),
+                    drv_.cycles());
+    cov_.hit("cg_v14_sram_ftb_datasc", "sram_ftb_512_gt128_capacity_hit");
+    cov_.hit("cg_v14_sram_ftb_datasc", "sram_ftb_long_dist_target_gt128kb");
+
+    // 9B: Straight-line non-CFI block colliding on SAME SRAM-FTB index (meta[62]==0)
+    //     must NOT wipe cached branch 0x8000, while genuine ghost block (meta[62]==1) IS poisoned!
+    struct NonWipeSt {
+      uint32_t pc = 0x208000U;
+      uint32_t step = 0;
+    } nwst;
+    auto nonwipe_step = [](NonWipeSt& s) -> ProgramBlock {
+      ProgramBlock pb{};
+      const uint32_t pc = s.pc;
+      if (pc == 0x208000U) {
+        pb.has_cfi = false; pb.cfi_type = CFI_NONE; pb.taken = false;
+      } else if (pc == 0x208004U) {
+        pb.has_cfi = true; pb.cfi_type = CFI_JAL; pb.taken = true; pb.target = 0x8000U;
+      } else if (pc == 0x8000U) {
+        pb.has_cfi = true; pb.cfi_type = CFI_BR; pb.cfi_off = 0; pb.taken = true; pb.target = 0x8004U;
+      } else {
+        pb.has_cfi = true; pb.cfi_type = CFI_JAL; pb.taken = true; pb.target = 0x208000U;
+        s.step++;
+      }
+      return pb;
+    };
+    (void)run_stateful_program(drv_, scb_, cov_, nwst, 12, nonwipe_step);
+    auto m_nw = run_stateful_program(drv_, scb_, cov_, nwst, 40, nonwipe_step);
+    scb_.check_cond(m_nw.br_mispreds == 0,
+                    "Straight-line colliding block falsely wiped SRAM-FTB! br_mispreds=" +
+                        std::to_string(m_nw.br_mispreds),
+                    drv_.cycles());
+
+    struct GhostSt {
+      uint32_t pc = 0x8000U;
+    } gst;
+    auto ghost_step = [](GhostSt& s) -> ProgramBlock {
+      ProgramBlock pb{};
+      if (s.pc == 0x8000U) {
+        pb.has_cfi = false; pb.cfi_type = CFI_NONE; pb.taken = false;
+      } else {
+        pb.has_cfi = true; pb.cfi_type = CFI_JAL; pb.taken = true; pb.target = 0x8000U;
+      }
+      return pb;
+    };
+    (void)run_stateful_program(drv_, scb_, cov_, gst, 8, ghost_step);
+    auto m_gh = run_stateful_program(drv_, scb_, cov_, gst, 20, ghost_step);
+    scb_.check_cond(m_gh.mispreds == 0,
+                    "Ghost entry at 0x8000 was NOT poisoned via meta[62]! mispreds=" +
+                        std::to_string(m_gh.mispreds),
+                    drv_.cycles());
+    cov_.hit("cg_v14_sram_ftb_datasc", "sram_ftb_meta62_ghost_poison_safe");
+
+    // 9C: pred-lab DataSC LoadVal convergence test (data-dependent branch whose outcome
+    //     depends solely on recent LoadVal digest!)
+    drv_.reset(5, true);
+    {
+      uint32_t rng_d = 0xCAFEBABEU;
+      uint64_t data_br_evals = 0;
+      uint64_t data_br_hits  = 0;
+      for (int iter = 0; iter < 180; ++iter) {
+        rng_d ^= rng_d << 13; rng_d ^= rng_d >> 17; rng_d ^= rng_d << 5;
+        bool val_is_zero = ((rng_d & 1U) != 0U);
+        uint16_t dig10   = val_is_zero ? 0x2C0U : 0x055U;
+
+        BpuSeqItem tf{};
+        tf.trap_flush_valid = true;
+        tf.trap_flush_pc    = 0x9000U << 1;
+        tf.wb_dig_valid     = true;
+        tf.wb_dig_is_load   = true;
+        tf.wb_dig_data      = dig10;
+        drv_.drive_cycle(tf);
+        scb_.on_reset();
+
+        bool got_fetch = false;
+        uint8_t fidx = 0;
+        bool pred_t = false;
+        for (int cyc = 0; cyc < 12; ++cyc) {
+          BpuSeqItem it{};
+          it.ifu_req_ready = true;
+          auto ev = drv_.drive_cycle(it);
+          if (ev.ifu_fire && ev.ifu_start_pc == 0x9000U) {
+            got_fetch = true;
+            fidx      = ev.ifu_ftq_idx;
+            pred_t    = ev.ifu_pred_taken;
+            break;
+          }
+        }
+        scb_.check_cond(got_fetch, "DataSC LoadVal test did not receive IFU fetch for 0x9000!", drv_.cycles());
+        if (iter >= 80) {
+          data_br_evals++;
+          if (pred_t == val_is_zero) data_br_hits++;
+        }
+
+        uint32_t act_tgt = val_is_zero ? 0x9020U : 0x9004U;
+        bool misp = (pred_t != val_is_zero);
+        BpuSeqItem res{};
+        res.br_valid        = true;
+        res.br_mispred      = misp;
+        res.br_ftq_idx      = fidx;
+        res.br_ftq_offset   = 0;
+        res.br_is_rvc       = false;
+        res.br_cfi_type     = CFI_BR;
+        res.br_actual_taken = val_is_zero;
+        res.br_target_pc    = act_tgt << 1;
+        drv_.drive_cycle(res);
+
+        BpuSeqItem cm{};
+        cm.comm_valid        = 1;
+        cm.comm_ftq_end      = 1;
+        cm.comm_ftq_idx[0]   = fidx;
+        cm.comm_br_taken     = val_is_zero ? 1 : 0;
+        cm.comm_br_mispred   = misp ? 1 : 0;
+        cm.comm_target_pc[0] = act_tgt;
+        drv_.drive_cycle(cm);
+        scb_.record_arch_commit(CFI_BR, val_is_zero, 0x9000U, 0, false);
+        drv_.drain_idle(2);
+      }
+      double datasc_acc = 100.0 * static_cast<double>(data_br_hits) /
+                          static_cast<double>(data_br_evals);
+      scb_.check_cond(datasc_acc >= 85.0,
+                      "DataSC LoadVal channel failed to learn data-dependent branch! acc=" +
+                          std::to_string(datasc_acc),
+                      drv_.cycles());
+      cov_.hit("cg_v14_sram_ftb_datasc", "datasc_loadval_channel_converged");
+    }
+
+    // 9D: Mini-MP Local History (32x6b LHT) + Blurry Path coarse-region shift verification
+    struct MpSt {
+      uint32_t pc = 0xA000U;
+      uint32_t iter = 0;
+    } mpst;
+    auto mp_step = [](MpSt& s) -> ProgramBlock {
+      ProgramBlock pb{};
+      const uint32_t pc = s.pc;
+      if (pc == 0xA000U) {
+        pb.has_cfi = true; pb.cfi_type = CFI_BR; pb.cfi_off = 0;
+        pb.taken = ((s.iter % 3U) != 2U);
+        pb.target = pb.taken ? 0xA100U : 0xA004U;
+      } else if (pc == 0xA004U) {
+        pb.has_cfi = true; pb.cfi_type = CFI_JAL; pb.taken = true; pb.target = 0xA200U;
+      } else if (pc == 0xA100U) {
+        pb.has_cfi = true; pb.cfi_type = CFI_JAL; pb.taken = true; pb.target = 0xA200U;
+      } else {
+        pb.has_cfi = true; pb.cfi_type = CFI_JAL; pb.taken = true; pb.target = 0xA000U;
+        s.iter++;
+      }
+      return pb;
+    };
+    (void)run_stateful_program(drv_, scb_, cov_, mpst, 150, mp_step);
+    auto m_mp = run_stateful_program(drv_, scb_, cov_, mpst, 180, mp_step);
+    double mp_acc = 100.0 * (1.0 - static_cast<double>(m_mp.br_mispreds) /
+                                       static_cast<double>(m_mp.br_blks));
+    scb_.check_cond(mp_acc >= 95.0,
+                    "Mini-MP LHT+Blurry periodic branch accuracy too low! acc=" + std::to_string(mp_acc),
+                    drv_.cycles());
+    cov_.hit("cg_v14_sram_ftb_datasc", "minimp_lht_and_blurry_exercised");
+
+    uint64_t cyc = drv_.cycles() - c0;
+    std::ostringstream oss;
+    oss << "ftb160_acc=" << std::fixed << std::setprecision(2) << cap_acc
+        << "%, nonwipe_br_misp=" << m_nw.br_mispreds
+        << ", ghost_misp=" << m_gh.mispreds
+        << ", minimp_acc=" << mp_acc << "%";
+    std::cout << "  -> PASS (" << oss.str() << ")\n";
+    reports_.push_back({"seq9_v14_sram_ftb_512_datasc_minimp", true, cyc, oss.str()});
+  }
+
   BpuDriver&                   drv_;
   GoldenReferenceScoreboard&   scb_;
   FunctionalCoverageCollector& cov_;
@@ -2304,7 +2555,7 @@ static void write_json_report(const std::string& path,
     return;
   }
   ofs << "{\n";
-  ofs << "  \"suite\": \"CoreKernel-O2 Block A v1.3 UVM-Style Constrained-Random & Functional Cross-Coverage\",\n";
+  ofs << "  \"suite\": \"CoreKernel-O2 Block A v1.4 UVM-Style Constrained-Random & Functional Cross-Coverage\",\n";
   ofs << "  \"dut\": \"bpu_ftq_wrap (BPU_PROFILE=1)\",\n";
   ofs << "  \"simulator\": \"Verilator 4.028 (-Wall -Wno-UNUSED -DSIM_OPENRAM_NEGEDGE --x-initial unique)\",\n";
   ofs << "  \"status\": \"" << ((scb.error_count() == 0 && cov.closed_bins() == cov.total_bins()) ? "PASS" : "FAIL") << "\",\n";
@@ -2358,7 +2609,7 @@ static void write_json_report(const std::string& path,
 int main(int argc, char** argv) {
   Verilated::commandArgs(argc, argv);
 
-  std::string json_out = "results/catalog/bpu_v13_uvm_coverage.json";
+  std::string json_out = "results/catalog/bpu_v14_uvm_coverage.json";
   for (int i = 1; i < argc; ++i) {
     std::string a(argv[i]);
     const std::string prefix = "--json=";
@@ -2413,7 +2664,7 @@ int main(int argc, char** argv) {
   }
 
   std::cout << "=====================================================================\n";
-  std::cout << "ALL 8 SEQUENCES PASSED WITH 100.00% FUNCTIONAL COVERAGE ("
+  std::cout << "ALL 9 SEQUENCES PASSED WITH 100.00% FUNCTIONAL COVERAGE ("
             << cov.closed_bins() << "/" << cov.total_bins() << " bins)!\n";
   std::cout << "=====================================================================\n";
   return 0;

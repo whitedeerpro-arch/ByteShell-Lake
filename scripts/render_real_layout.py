@@ -707,6 +707,10 @@ def resolve_macro_label(inst: str, master: str, explicit_map: Dict[str, Tuple[st
     if "icache" in clean or "ifu" in clean:
         way = "Way 1" if any(k in clean for k in ("way1", "w1", "[1]")) else "Way 0"
         return (f"L1 I$ {way} (2 KB)", "VIPT 1RW1R 32×512", "#38bdf8")
+    if "ftb_hi" in clean:
+        return ("SRAM-FTB HI (2 KB)", "BPU · 1RW1R 32×512", "#10b981")
+    if "ftb_lo" in clean:
+        return ("SRAM-FTB LO (2 KB)", "BPU · 1RW1R 32×512", "#10b981")
     if "bpu" in clean or "tage" in clean or "1kbyte" in master.lower():
         for ti, pat in (("T1", ("t1", "[0]", "gen_t[0]", "tbl0")),
                         ("T2", ("t2", "[1]", "gen_t[1]", "tbl1")),
@@ -1496,10 +1500,14 @@ def render_cpu_full_layout(
 
     if effective_mode == "subsystem":
         legend_items = [
-            ("OpenRAM Macros (8)", None),
+            (f"OpenRAM Macros ({len(def_data.macros)})", None),
             ("L1 D$ Way 0/1 (MemBlock)", (0.66, 0.33, 0.97)),
             ("L1 I$ Way 0/1 (Frontend)", (0.22, 0.74, 0.97)),
-            ("TAGE T1–T4 (BPU)", (0.39, 0.40, 0.95)),
+            ("TAGE T1–T4 (BPU 1KB)", (0.39, 0.40, 0.95)),
+        ]
+        if len(def_data.macros) >= 10:
+            legend_items.append(("SRAM-FTB HI/LO (BPU 2KB)", (0.06, 0.73, 0.51)))
+        legend_items += [
             ("Subsystem Domains", None),
             (f"Frontend BPU/FTQ ({def_data.stats.get('sub_fe_bpu',0):,})", SUBSYSTEM_COLORS["fe_bpu"]),
             (f"Frontend IFU/I$ ({def_data.stats.get('sub_fe_ifu',0):,})", SUBSYSTEM_COLORS["fe_ifu"]),
@@ -1546,8 +1554,8 @@ def render_cpu_full_layout(
             ("OpenRAM Macros", f"{len(def_data.macros)} ({mac_area_um2/1e6:.3f} mm²)"),
             ("Color Mode", "Subsystem" if effective_mode == "subsystem" else "Cell-Class"),
             ("PDN M4/M5 Stripes", f"{pdn_stripes}"),
-            ("Post-Synth STA", sta_text or "60.1/31.4/95.4 MHz"),
-            ("Stage", "Legal Place + PDN"),
+            ("STA (TT / SS)", sta_text or "60.1/31.4/95.4 MHz"),
+            ("Stage", "Post-GRT 3D + PDN" if ("grt" in out_png.name.lower() or "cold" in out_png.name.lower()) else "Legal Place + PDN"),
             ("Linux 5.0 Boot", "55.93M Insns PASS"),
         ],
     )

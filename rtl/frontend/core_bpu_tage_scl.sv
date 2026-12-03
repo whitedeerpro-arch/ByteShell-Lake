@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// CoreKernel-O2 Block A: v1.3 Zero-New-Macro TAGE-SC-L Conditional Branch Predictor
+// CoreKernel-O2 Block A (v1.4): DataTAGE + Mini-MP-SC Conditional Branch Predictor
 //   - Base Bimodal : 512 x 2-bit saturating counters (unpacked + genvar -> zero sv2v shifters!)
 //   - TAGE T1..T4  : 4 x 512-entry tagged tables, geometric history {6, 16, 44, 128}
-//                    100% bitcell packing on existing 4 x 1KB OpenRAM (2 entries / 32-bit word!):
+//                    100% bitcell packing on 4 x 1KB OpenRAM (2 entries / 32-bit word!):
 //                      Halfword [15:0] (slot 0: [15:0], slot 1: [31:16]):
 //                        Byte_lo [ 7: 0] = tag[7:0]
 //                        Byte_hi [15: 8] = { u[0], ctr[2:0], valid[0], tag[10:8] }
@@ -11,9 +11,10 @@
 //                    3-cycle Port-0 RMW FSM (reusing zero-comb capture flop) for u-decay & u-scrub.
 //                    ZERO combinational logic between OpenRAM dout0/dout1 and capture flops!
 //   - Loop (L)     : 16-entry FA loop predictor with mispredict confidence kill & overflow guard
-//   - SC           : 5 x 64 x 6-bit signed GEHL tables:
-//                      Early-read 4-way SC_Bias({pc[3:0], tage_pred, weak}) +
-//                      G1(L=4+PHR4) + G2(L=12) + IMLI(8b) + RAS(6b) + dynamic threshold
+//   - SC (6-Table) : Early-read 4-way SC_Bias({pc[3:0], tage_pred, weak}) +
+//                    Early 5-table parallel CSA: G1(L=4+PHR4) + Mini-MP(32x6b LHT + Blurry6) +
+//                    IMLI(8b) + RAS(6b) + pred-lab SC_DataMerged(LoadVal / a0 / Seq-RBias)
+//                    + dynamic threshold (ZERO added latency on S2 late path!)
 //
 // Synthesis compatibility: Verilator 4.028 (-Wall), sv2v + Yosys 0.38, VCS 2018.09.
 
@@ -26,8 +27,10 @@ module core_bpu_tage_scl #(
   input  logic             clk_i,
   input  logic             rst_ni,
 
-  // BPU_PROFILE == 0: combinational s1 Base Bimodal read
+  // BPU_PROFILE == 0: combinational s1 Base Bimodal read; BPU_PROFILE == 1: S1 LHT pre-read
+  input  logic             s1_fire_i,
   input  logic [30:0]      s1_pc_i,
+  input  logic [5:0]       s1_blurry_i,
   output logic             s1_base_pred_o,
 
   // B0 -> B1 OpenRAM Port 1 prediction read launch (9-bit index: [7:0]=row, [8]=halfword slot)
@@ -43,6 +46,10 @@ module core_bpu_tage_scl #(
   input  logic [3:0]       s2_phr_lo_i,
   input  logic [7:0]       s2_imli_i,
   input  logic [5:0]       s2_ras_hash_i,
+  input  logic [5:0]       s2_blurry_i,
+  input  logic             s2_sc_data_valid_i,
+  input  logic             s2_sc_data_half_i,
+  input  logic [5:0]       s2_sc_data_idx_i,
 
   // s2 (B1) outputs (TAGE + Loop)
   output logic             s2_pred_taken_o,
@@ -74,6 +81,7 @@ module core_bpu_tage_scl #(
   input  logic [3:0]       arch_phr_lo_i,
   input  logic [7:0]       arch_imli_i,
   input  logic [5:0]       arch_ras_hash_i,
+  input  logic [5:0]       arch_blurry_i,
 
   // Timing-Safe MBIST Sideband (4x 1KB OpenRAM TAGE Tables T1..T4)
   input  logic             mbist_en_i,
@@ -839,42 +847,64 @@ module core_bpu_tage_scl #(
       end
 
       // ----------------------------------------------------------------------
-      // 2D. Upgraded 5-Table Statistical Corrector (SC):
-      //     Early-Read 4-Way SC_Bias + G1(4+PHR4) + G2(12) + IMLI(8) + RAS(6)
-      //     (Early 16:1 SC_Bias read + 4:1 late mux cuts ~0.45ns off S2 critical path!)
+      // 2D. Upgraded 6-Table DataSC + Mini-MP Statistical Corrector (SC):
+      //     Late 4-Way SC_Bias + Early 5-Table Parallel CSA:
+      //       G1(4+PHR4) + Mini-MP(32x6b LHT + Blurry6) + IMLI(8) + RAS(6) + DataMerged(LoadVal/a0/Seq)
+      //     (Early 5-table CSA tree completes well inside 2.3ns TAGE tag compare -> 0.0ns S2 cost!)
       // ----------------------------------------------------------------------
+      localparam int LHT_N = 32;
+
+      logic [LHT_N-1:0]  lht_valid_q;
+      logic [5:0]        lht_q         [0:LHT_N-1];
+
       logic [SC_N-1:0]   sc_bias_valid_q;
       logic [SC_N-1:0]   sc_g1_valid_q;
-      logic [SC_N-1:0]   sc_g2_valid_q;
+      logic [SC_N-1:0]   sc_mp_valid_q;
       logic [SC_N-1:0]   sc_imli_valid_q;
       logic [SC_N-1:0]   sc_ras_valid_q;
+      logic [SC_N-1:0]   sc_data_valid_q;
 
       logic signed [5:0] sc_bias_q [0:SC_N-1];
       logic signed [5:0] sc_g1_q   [0:SC_N-1];
-      logic signed [5:0] sc_g2_q   [0:SC_N-1];
+      logic signed [5:0] sc_mp_q   [0:SC_N-1];
       logic signed [5:0] sc_imli_q [0:SC_N-1];
       logic signed [5:0] sc_ras_q  [0:SC_N-1];
+      logic signed [5:0] sc_data_q [0:SC_N-1];
 
       logic [7:0]        sc_thresh_q;
       logic [7:0]        sc_tm1_q;
       logic [4:0]        sc_tc_q;
 
+      // Early S1->S2 pre-read for Mini-MP LHT+Blurry (eliminates 32:1 LHT -> 64:1 SC_MP cascade!)
+      logic [5:0]        s1_lhr_val;
+      logic [5:0]        s1_sc_mp_idx;
+      logic [5:0]        s2_sc_mp_idx_q;
+
       // Early S2 reads (all driven from 0.0ns FF inputs, parallel to TAGE tag match!)
       logic [5:0]        s2_sc_g1_idx;
-      logic [5:0]        s2_sc_g2_idx;
       logic [5:0]        s2_sc_imli_idx;
       logic [5:0]        s2_sc_ras_idx;
 
       logic signed [5:0] s2_sc_b_cand [0:3];
       logic signed [5:0] s2_sc_b_val;
       logic signed [5:0] s2_sc_g1_val;
-      logic signed [5:0] s2_sc_g2_val;
+      logic signed [5:0] s2_sc_mp_val;
       logic signed [5:0] s2_sc_imli_val;
       logic signed [5:0] s2_sc_ras_val;
+      logic signed [5:0] s2_sc_data_raw;
+      logic signed [5:0] s2_sc_data_val;
       logic signed [6:0] s2_tage_w;
 
+      assign s1_lhr_val     = lht_valid_q[s1_pc_i[4:0]] ? lht_q[s1_pc_i[4:0]] : 6'd0;
+      assign s1_sc_mp_idx   = s1_pc_i[5:0] ^ s1_lhr_val ^ s1_blurry_i;
+
+      always_ff @(posedge clk_i) begin
+        if (s1_fire_i) begin
+          s2_sc_mp_idx_q <= s1_sc_mp_idx;
+        end
+      end
+
       assign s2_sc_g1_idx   = s2_pc_i[5:0] ^ {2'b00, s2_ghr_lo_i[3:0]} ^ {s2_phr_lo_i[3:0], 2'b00};
-      assign s2_sc_g2_idx   = s2_pc_i[5:0] ^ s2_ghr_lo_i[5:0] ^ s2_ghr_lo_i[11:6];
       assign s2_sc_imli_idx = s2_pc_i[5:0] ^ s2_imli_i[5:0] ^ {4'b0000, s2_imli_i[7:6]};
       assign s2_sc_ras_idx  = s2_pc_i[5:0] ^ s2_ras_hash_i;
 
@@ -887,12 +917,16 @@ module core_bpu_tage_scl #(
 
       // Late 4:1 select on {s2_tage_pred_o, s2_weak_prov} (replaces slow 64:1 late mux!)
       assign s2_sc_b_val    = s2_sc_b_cand[{s2_tage_pred_o, s2_weak_prov}];
-      assign s2_sc_g1_val   = sc_g1_valid_q[s2_sc_g1_idx]     ? sc_g1_q[s2_sc_g1_idx]     : 6'sd0;
-      assign s2_sc_g2_val   = sc_g2_valid_q[s2_sc_g2_idx]     ? sc_g2_q[s2_sc_g2_idx]     : 6'sd0;
+      assign s2_sc_g1_val   = sc_g1_valid_q[s2_sc_g1_idx]      ? sc_g1_q[s2_sc_g1_idx]      : 6'sd0;
+      assign s2_sc_mp_val   = sc_mp_valid_q[s2_sc_mp_idx_q]   ? sc_mp_q[s2_sc_mp_idx_q]   : 6'sd0;
       assign s2_sc_imli_val = sc_imli_valid_q[s2_sc_imli_idx] ? sc_imli_q[s2_sc_imli_idx] : 6'sd0;
       assign s2_sc_ras_val  = sc_ras_valid_q[s2_sc_ras_idx]   ? sc_ras_q[s2_sc_ras_idx]   : 6'sd0;
+      assign s2_sc_data_raw = (s2_sc_data_valid_i && sc_data_valid_q[s2_sc_data_idx_i])
+                              ? sc_data_q[s2_sc_data_idx_i] : 6'sd0;
+      assign s2_sc_data_val = s2_sc_data_half_i
+                              ? {s2_sc_data_raw[5], s2_sc_data_raw[5:1]} : s2_sc_data_raw;
 
-      // Exact TAGE logit (scale = 4; fixes weak_na sign inversion!)
+      // Exact TAGE logit (scale = 4 for 6 SC tables; fixes weak_na sign inversion!)
       // In ALL cases s2_tage_w[2:0] === 3'b100 (+4), preserving the early +4 CSA fold!
       always_comb begin
         if (s2_tage_prov_o == 3'd0) begin
@@ -904,7 +938,7 @@ module core_bpu_tage_scl #(
         end
       end
 
-      // Balanced early 4-table + 4 pre-sum tree -> late 3:2 CSA + 9-bit adder into s3_sc_sum_q!
+      // Balanced early 5-table + 4 CSA pre-sum tree -> late 3:2 CSA + 9-bit adder into s3_sc_sum_q!
       logic              s3_sc_en_q;
       logic              s3_is_br_q;
       logic              s3_loop_use_q;
@@ -912,18 +946,28 @@ module core_bpu_tage_scl #(
       logic signed [8:0] s3_sc_sum_q;
 
       logic signed [6:0] s2_sc_e0;
-      logic signed [7:0] s2_sc_e1;
+      logic signed [6:0] s2_sc_e1;
+      logic signed [6:0] s2_sc_e2;
+      logic [8:0]        s2_ea, s2_eb, s2_ec;
+      logic [8:0]        s2_ecsa_s, s2_ecsa_c;
       logic signed [8:0] s2_sc_early_p4;
       logic [8:0]        s2_sc_a, s2_sc_b, s2_sc_c;
       logic [8:0]        s2_csa_s, s2_csa_c;
       logic signed [8:0] s2_sc_sum;
 
-      assign s2_sc_e0       = {{1{s2_sc_g1_val[5]}}, s2_sc_g1_val} +
-                              {{1{s2_sc_g2_val[5]}}, s2_sc_g2_val};
-      assign s2_sc_e1       = {{2{s2_sc_imli_val[5]}}, s2_sc_imli_val} +
-                              {{2{s2_sc_ras_val[5]}},  s2_sc_ras_val} + 8'sd4;
-      assign s2_sc_early_p4 = {{2{s2_sc_e0[6]}}, s2_sc_e0} +
-                              {{1{s2_sc_e1[7]}}, s2_sc_e1};
+      assign s2_sc_e0       = {{1{s2_sc_g1_val[5]}},   s2_sc_g1_val} +
+                              {{1{s2_sc_mp_val[5]}},   s2_sc_mp_val};
+      assign s2_sc_e1       = {{1{s2_sc_imli_val[5]}}, s2_sc_imli_val} +
+                              {{1{s2_sc_ras_val[5]}},  s2_sc_ras_val};
+      assign s2_sc_e2       = {{1{s2_sc_data_val[5]}}, s2_sc_data_val} + 7'sd4;
+      assign s2_ea          = {{2{s2_sc_e0[6]}}, s2_sc_e0};
+      assign s2_eb          = {{2{s2_sc_e1[6]}}, s2_sc_e1};
+      assign s2_ec          = {{2{s2_sc_e2[6]}}, s2_sc_e2};
+      assign s2_ecsa_s      = s2_ea ^ s2_eb ^ s2_ec;
+      assign s2_ecsa_c      = {((s2_ea[7:0] & s2_eb[7:0]) |
+                                (s2_ea[7:0] & s2_ec[7:0]) |
+                                (s2_eb[7:0] & s2_ec[7:0])), 1'b0};
+      assign s2_sc_early_p4 = s2_ecsa_s + s2_ecsa_c;
 
       assign s2_sc_a        = s2_sc_early_p4;
       assign s2_sc_b        = {{3{s2_sc_b_val[5]}}, s2_sc_b_val};
@@ -1018,43 +1062,58 @@ module core_bpu_tage_scl #(
       end
 `endif
 
-      // Commit-time 5-table SC & dynamic threshold training
+      // Commit-time 6-table SC (incl. Mini-MP LHT + DataMerged) & dynamic threshold training
       logic              tr_weak_prov;
+      logic [4:0]        tr_lht_idx;
+      logic [5:0]        tr_lht_cur;
+      logic [5:0]        tr_lht_next;
       logic [5:0]        tr_sc_b_idx;
       logic [5:0]        tr_sc_g1_idx;
-      logic [5:0]        tr_sc_g2_idx;
+      logic [5:0]        tr_sc_mp_idx;
       logic [5:0]        tr_sc_imli_idx;
       logic [5:0]        tr_sc_ras_idx;
+      logic              tr_sc_data_valid;
+      logic [5:0]        tr_sc_data_idx;
       logic              tr_sc_pred;
       logic              tr_sc_low_conf;
       logic              tr_sc_en;
       logic              tr_sc_tbl_we;
+      logic              tr_sc_data_we;
 
       logic signed [5:0] tr_sc_b_cur;
       logic signed [5:0] tr_sc_g1_cur;
-      logic signed [5:0] tr_sc_g2_cur;
+      logic signed [5:0] tr_sc_mp_cur;
       logic signed [5:0] tr_sc_imli_cur;
       logic signed [5:0] tr_sc_ras_cur;
+      logic signed [5:0] tr_sc_data_cur;
 
       logic signed [5:0] tr_sc_b_next;
       logic signed [5:0] tr_sc_g1_next;
-      logic signed [5:0] tr_sc_g2_next;
+      logic signed [5:0] tr_sc_mp_next;
       logic signed [5:0] tr_sc_imli_next;
       logic signed [5:0] tr_sc_ras_next;
+      logic signed [5:0] tr_sc_data_next;
 
-      assign tr_weak_prov   = (tr_prov == 3'd0)
-                              ? ((tr_prov_ctr == 3'b011) || (tr_prov_ctr == 3'b101))
-                              : ((tr_prov_ctr == 3'd3)   || (tr_prov_ctr == 3'd4));
-      assign tr_sc_pred     = train_i.meta[15];
-      assign tr_sc_low_conf = train_i.meta[16];
-      assign tr_sc_en       = tr_br && tr_s3_valid;
-      assign tr_sc_tbl_we   = tr_sc_en && ((tr_sc_pred != train_i.actual_taken) || tr_sc_low_conf);
+      assign tr_weak_prov     = (tr_prov == 3'd0)
+                                ? ((tr_prov_ctr == 3'b011) || (tr_prov_ctr == 3'b101))
+                                : ((tr_prov_ctr == 3'd3)   || (tr_prov_ctr == 3'd4));
+      assign tr_lht_idx       = train_i.start_pc[4:0];
+      assign tr_lht_cur       = lht_valid_q[tr_lht_idx] ? lht_q[tr_lht_idx] : 6'd0;
+      assign tr_lht_next      = {tr_lht_cur[4:0], train_i.actual_taken};
 
-      assign tr_sc_b_idx    = {train_i.start_pc[3:0], tr_tage_pred, tr_weak_prov};
-      assign tr_sc_g1_idx   = train_i.start_pc[5:0] ^ {2'b00, arch_ghr_lo_i[3:0]} ^ {arch_phr_lo_i[3:0], 2'b00};
-      assign tr_sc_g2_idx   = train_i.start_pc[5:0] ^ arch_ghr_lo_i[5:0] ^ arch_ghr_lo_i[11:6];
-      assign tr_sc_imli_idx = train_i.start_pc[5:0] ^ arch_imli_i[5:0] ^ {4'b0000, arch_imli_i[7:6]};
-      assign tr_sc_ras_idx  = train_i.start_pc[5:0] ^ arch_ras_hash_i;
+      assign tr_sc_pred       = train_i.meta[15];
+      assign tr_sc_low_conf   = train_i.meta[16];
+      assign tr_sc_data_valid = train_i.meta[63];
+      assign tr_sc_data_idx   = {train_i.meta[23:19], train_i.meta[14]};
+      assign tr_sc_en         = tr_br && tr_s3_valid;
+      assign tr_sc_tbl_we     = tr_sc_en && ((tr_sc_pred != train_i.actual_taken) || tr_sc_low_conf);
+      assign tr_sc_data_we    = tr_sc_tbl_we && tr_sc_data_valid;
+
+      assign tr_sc_b_idx      = {train_i.start_pc[3:0], tr_tage_pred, tr_weak_prov};
+      assign tr_sc_g1_idx     = train_i.start_pc[5:0] ^ {2'b00, arch_ghr_lo_i[3:0]} ^ {arch_phr_lo_i[3:0], 2'b00};
+      assign tr_sc_mp_idx     = train_i.start_pc[5:0] ^ tr_lht_cur ^ arch_blurry_i;
+      assign tr_sc_imli_idx   = train_i.start_pc[5:0] ^ arch_imli_i[5:0] ^ {4'b0000, arch_imli_i[7:6]};
+      assign tr_sc_ras_idx    = train_i.start_pc[5:0] ^ arch_ras_hash_i;
 
       function automatic logic signed [5:0] sat6_upd(
         input logic signed [5:0] cur_v,
@@ -1069,29 +1128,50 @@ module core_bpu_tage_scl #(
 
       assign tr_sc_b_cur     = sc_bias_valid_q[tr_sc_b_idx]    ? sc_bias_q[tr_sc_b_idx]    : 6'sd0;
       assign tr_sc_g1_cur    = sc_g1_valid_q[tr_sc_g1_idx]     ? sc_g1_q[tr_sc_g1_idx]     : 6'sd0;
-      assign tr_sc_g2_cur    = sc_g2_valid_q[tr_sc_g2_idx]     ? sc_g2_q[tr_sc_g2_idx]     : 6'sd0;
+      assign tr_sc_mp_cur    = sc_mp_valid_q[tr_sc_mp_idx]     ? sc_mp_q[tr_sc_mp_idx]     : 6'sd0;
       assign tr_sc_imli_cur  = sc_imli_valid_q[tr_sc_imli_idx] ? sc_imli_q[tr_sc_imli_idx] : 6'sd0;
       assign tr_sc_ras_cur   = sc_ras_valid_q[tr_sc_ras_idx]   ? sc_ras_q[tr_sc_ras_idx]   : 6'sd0;
+      assign tr_sc_data_cur  = sc_data_valid_q[tr_sc_data_idx] ? sc_data_q[tr_sc_data_idx] : 6'sd0;
 
       assign tr_sc_b_next    = sat6_upd(tr_sc_b_cur,    train_i.actual_taken);
       assign tr_sc_g1_next   = sat6_upd(tr_sc_g1_cur,   train_i.actual_taken);
-      assign tr_sc_g2_next   = sat6_upd(tr_sc_g2_cur,   train_i.actual_taken);
+      assign tr_sc_mp_next   = sat6_upd(tr_sc_mp_cur,   train_i.actual_taken);
       assign tr_sc_imli_next = sat6_upd(tr_sc_imli_cur, train_i.actual_taken);
       assign tr_sc_ras_next  = sat6_upd(tr_sc_ras_cur,  train_i.actual_taken);
+      assign tr_sc_data_next = sat6_upd(tr_sc_data_cur, train_i.actual_taken);
 
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
+          lht_valid_q     <= '0;
           sc_bias_valid_q <= '0;
           sc_g1_valid_q   <= '0;
-          sc_g2_valid_q   <= '0;
+          sc_mp_valid_q   <= '0;
           sc_imli_valid_q <= '0;
           sc_ras_valid_q  <= '0;
-        end else if (tr_sc_tbl_we) begin
-          sc_bias_valid_q[tr_sc_b_idx]    <= 1'b1;
-          sc_g1_valid_q[tr_sc_g1_idx]     <= 1'b1;
-          sc_g2_valid_q[tr_sc_g2_idx]     <= 1'b1;
-          sc_imli_valid_q[tr_sc_imli_idx] <= 1'b1;
-          sc_ras_valid_q[tr_sc_ras_idx]   <= 1'b1;
+          sc_data_valid_q <= '0;
+        end else begin
+          if (tr_br) begin
+            lht_valid_q[tr_lht_idx] <= 1'b1;
+          end
+          if (tr_sc_tbl_we) begin
+            sc_bias_valid_q[tr_sc_b_idx]    <= 1'b1;
+            sc_g1_valid_q[tr_sc_g1_idx]     <= 1'b1;
+            sc_mp_valid_q[tr_sc_mp_idx]     <= 1'b1;
+            sc_imli_valid_q[tr_sc_imli_idx] <= 1'b1;
+            sc_ras_valid_q[tr_sc_ras_idx]   <= 1'b1;
+          end
+          if (tr_sc_data_we) begin
+            sc_data_valid_q[tr_sc_data_idx] <= 1'b1;
+          end
+        end
+      end
+
+      genvar glh;
+      for (glh = 0; glh < LHT_N; glh = glh + 1) begin : gen_lht
+        always_ff @(posedge clk_i) begin
+          if (tr_br && (tr_lht_idx == glh[4:0])) begin
+            lht_q[glh] <= tr_lht_next;
+          end
         end
       end
 
@@ -1101,9 +1181,12 @@ module core_bpu_tage_scl #(
           if (tr_sc_tbl_we) begin
             if (tr_sc_b_idx    == gs[5:0]) sc_bias_q[gs] <= tr_sc_b_next;
             if (tr_sc_g1_idx   == gs[5:0]) sc_g1_q[gs]   <= tr_sc_g1_next;
-            if (tr_sc_g2_idx   == gs[5:0]) sc_g2_q[gs]   <= tr_sc_g2_next;
+            if (tr_sc_mp_idx   == gs[5:0]) sc_mp_q[gs]   <= tr_sc_mp_next;
             if (tr_sc_imli_idx == gs[5:0]) sc_imli_q[gs] <= tr_sc_imli_next;
             if (tr_sc_ras_idx  == gs[5:0]) sc_ras_q[gs]  <= tr_sc_ras_next;
+          end
+          if (tr_sc_data_we && (tr_sc_data_idx == gs[5:0])) begin
+            sc_data_q[gs] <= tr_sc_data_next;
           end
         end
       end
@@ -1160,13 +1243,14 @@ module core_bpu_tage_scl #(
   endgenerate
 
   logic unused_ok;
-  assign unused_ok = &{1'b0, tr_s3_valid, s1_pc_i, sram_rd_en_i, sram_rd_idx_i, s2_valid_i, s2_is_br_i,
+  assign unused_ok = &{1'b0, tr_s3_valid, s1_fire_i, s1_pc_i, s1_blurry_i, sram_rd_en_i, sram_rd_idx_i, s2_valid_i, s2_is_br_i,
                        s2_pc_i, s2_tage_tag_i, s2_ghr_lo_i, s2_phr_lo_i, s2_imli_i, s2_ras_hash_i,
+                       s2_blurry_i, s2_sc_data_valid_i, s2_sc_data_half_i, s2_sc_data_idx_i,
                        s3_advance_i, s3_flush_i, loop_recover_i,
                        train_i.start_pc[30:20], train_i.cfi_offset, train_i.cfi_is_rvc,
                        train_i.mispredicted, train_i.actual_target, train_i.meta,
                        train_tage_idx_i, train_tage_tag_i, arch_ghr_lo_i, arch_phr_lo_i,
-                       arch_imli_i, arch_ras_hash_i,
+                       arch_imli_i, arch_ras_hash_i, arch_blurry_i,
                        mbist_en_i, mbist_csb0_i, mbist_web0_i, mbist_wmask0_i,
                        mbist_addr0_i, mbist_din0_i, mbist_csb1_i, mbist_addr1_i, mbist_rd_p1_i};
 

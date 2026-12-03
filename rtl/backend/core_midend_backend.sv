@@ -80,7 +80,13 @@ module core_midend_backend #(
 
   // Live CSR broadcast & 2-Slot RVFI Commit Output
   output csr_live_t                    csr_live_o,
-  output rvfi_pkt_t [1:0]              rvfi_o
+  output rvfi_pkt_t [1:0]              rvfi_o,
+
+  // 1-Cycle Flopped DataSC Writeback Digest Tap to BPU (13 wires, zero PRF/ALU timing cost!)
+  output logic                         bpu_wb_dig_valid_o,
+  output logic                         bpu_wb_dig_is_load_o,
+  output logic                         bpu_wb_dig_is_a0_o,
+  output logic [9:0]                   bpu_wb_dig_data_o
 );
 
   // ==========================================================================
@@ -848,6 +854,83 @@ module core_midend_backend #(
 
   // CDB 2 from MemBlock
   assign cdb_wb[2] = mem_wb_i;
+
+  // ==========================================================================
+  // 5B. Flopped pred-lab rv32_digest_10b Writeback Tap to BPU DataSC (13 wires)
+  //     Priority: MEM Load (cdb_wb[2]) > ALU0 (cdb_wb[0]) > ALU1/MDU/CSR (cdb_wb[1])
+  // ==========================================================================
+  function automatic logic [9:0] rv32_digest_10b(input logic [31:0] v32);
+    logic        is_zero;
+    logic        sign32;
+    logic [31:0] mag32;
+    logic [1:0]  qclz2;
+    is_zero = (v32 == 32'd0);
+    sign32  = v32[31];
+    mag32   = sign32 ? ~v32 : v32;
+    if (~|mag32[31:6])       qclz2 = 2'd3;
+    else if (~|mag32[31:16]) qclz2 = 2'd2;
+    else if (~|mag32[31:28]) qclz2 = 2'd1;
+    else                     qclz2 = 2'd0;
+    rv32_digest_10b = {is_zero, sign32, qclz2, v32[5:0]};
+  endfunction
+
+  logic        wb_tap_v2, wb_tap_v0, wb_tap_v1;
+  logic        wb_tap_any;
+  logic        wb_tap_is_load;
+  logic        wb_tap_is_a0;
+  logic [31:0] wb_tap_raw;
+  logic [9:0]  wb_tap_dig;
+
+  logic        bpu_wb_dig_valid_q;
+  logic        bpu_wb_dig_is_load_q;
+  logic        bpu_wb_dig_is_a0_q;
+  logic [9:0]  bpu_wb_dig_data_q;
+
+  assign wb_tap_v2 = cdb_wb[2].valid && cdb_wb[2].rd_en && !cdb_wb[2].exc_valid &&
+                     (cdb_wb[2].pd != {CORE_PRF_W{1'b0}});
+  assign wb_tap_v0 = cdb_wb[0].valid && cdb_wb[0].rd_en && !cdb_wb[0].exc_valid &&
+                     (cdb_wb[0].pd != {CORE_PRF_W{1'b0}});
+  assign wb_tap_v1 = cdb_wb[1].valid && cdb_wb[1].rd_en && !cdb_wb[1].exc_valid &&
+                     (cdb_wb[1].pd != {CORE_PRF_W{1'b0}});
+
+  always_comb begin
+    wb_tap_any     = wb_tap_v2 || wb_tap_v0 || wb_tap_v1;
+    wb_tap_is_load = 1'b0;
+    wb_tap_is_a0   = 1'b0;
+    wb_tap_raw     = 32'd0;
+    if (wb_tap_v2) begin
+      wb_tap_is_load = 1'b1;
+      wb_tap_raw     = cdb_wb[2].data;
+    end else if (wb_tap_v0) begin
+      wb_tap_is_a0   = (ex0_uop_q.arch_rd == 5'd10);
+      wb_tap_raw     = cdb_wb[0].data;
+    end else if (wb_tap_v1) begin
+      wb_tap_is_a0   = (!mdu_wb.valid && (ex1_uop_q.arch_rd == 5'd10));
+      wb_tap_raw     = cdb_wb[1].data;
+    end
+    wb_tap_dig = rv32_digest_10b(wb_tap_raw);
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      bpu_wb_dig_valid_q <= 1'b0;
+    end else begin
+      bpu_wb_dig_valid_q <= wb_tap_any;
+    end
+  end
+
+  always_ff @(posedge clk_i) begin
+    if (wb_tap_any) begin
+      bpu_wb_dig_is_load_q <= wb_tap_is_load;
+      bpu_wb_dig_is_a0_q   <= wb_tap_is_a0;
+      bpu_wb_dig_data_q    <= wb_tap_dig;
+    end
+  end
+
+  assign bpu_wb_dig_valid_o   = bpu_wb_dig_valid_q;
+  assign bpu_wb_dig_is_load_o = bpu_wb_dig_is_load_q;
+  assign bpu_wb_dig_is_a0_o   = bpu_wb_dig_is_a0_q;
+  assign bpu_wb_dig_data_o    = bpu_wb_dig_data_q;
 
   // ==========================================================================
   // 6. 32-Entry Reorder Buffer & 2-Wide Commit

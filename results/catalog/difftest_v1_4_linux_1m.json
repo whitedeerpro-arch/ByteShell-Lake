@@ -1,0 +1,30 @@
+{
+  "elf": "sw/linux/images/rv32ima_linux_busybox.elf",
+  "pass": true,
+  "cycles": 1680344,
+  "retired": 1000000,
+  "ipc": 0.595116,
+  "dual_commit_cycs": 336141,
+  "branches": 188137,
+  "mispreds": 3051,
+  "br_accuracy_pct": 98.3783,
+  "mpki": 3.051,
+  "s2_overrides": 0,
+  "s3_overrides": 15169,
+  "ifu_redirs": 2088,
+  "ptw_busy_cycs": 96,
+  "ic_misses": 8118,
+  "dc_misses": 27610,
+  "ras_train_calls": 13487,
+  "ras_train_rets": 13479,
+  "cfi_ex0": {
+    "br": {"cnt": 149887, "mis": 2352, "mpki": 2.352},
+    "jal": {"cnt": 5669, "mis": 0},
+    "call": {"cnt": 9092, "mis": 0},
+    "icall": {"cnt": 5213, "mis": 330, "acc_pct": 93.6697},
+    "ret": {"cnt": 13936, "mis": 4, "acc_pct": 99.9713},
+    "ind": {"cnt": 4340, "mis": 365, "acc_pct": 91.5899}
+  },
+  "shell_reached": false,
+  "diff_mismatches": 0
+}

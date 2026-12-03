@@ -72,7 +72,7 @@ module core_soc_top #(
 
   assign plic_irq_src = {5'd0, uart_irq, 10'd0}; // UART0 = PLIC IRQ #10 (QEMU virt aligned)
 
-  logic [7:0][31:0] cpu_mbist_rdata_unused;
+  logic [9:0][31:0] cpu_mbist_rdata_unused;
   logic             cpu_mbist_unused_ok;
   assign cpu_mbist_unused_ok = &{1'b0, cpu_mbist_rdata_unused};
 

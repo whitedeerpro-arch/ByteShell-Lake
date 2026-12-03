@@ -66,6 +66,12 @@ module bpu_ftq_wrap #(
   input  logic [1:0]                   comm_br_mispred_i,
   input  logic [1:0][30:0]             comm_target_pc_i,
 
+  // Backend DataSC writeback digest tap (pred-lab ck_deploy_4kb)
+  input  logic                         wb_dig_valid_i,
+  input  logic                         wb_dig_is_load_i,
+  input  logic                         wb_dig_is_a0_i,
+  input  logic [9:0]                   wb_dig_data_i,
+
   // Observation taps for DV verification (zero synthesis overhead)
   output logic                         obs_ftq_ready_o,
   output logic                         obs_s1_valid_o,
@@ -118,7 +124,7 @@ module bpu_ftq_wrap #(
   end
 
   /* verilator lint_off UNUSED */
-  logic [3:0][31:0] bpu_mbist_rdata_unused;
+  logic [5:0][31:0] bpu_mbist_rdata_unused;
   /* verilator lint_on UNUSED */
 
   core_bpu #(
@@ -144,14 +150,20 @@ module bpu_ftq_wrap #(
     .ftq_train_busy_i     (ftq_train_busy),
     .trap_flush_i         (trap_flush),
     .train_i              (train_pkt),
+    .wb_dig_valid_i       (wb_dig_valid_i),
+    .wb_dig_is_load_i     (wb_dig_is_load_i),
+    .wb_dig_is_a0_i       (wb_dig_is_a0_i),
+    .wb_dig_data_i        (wb_dig_data_i),
     .mbist_en_i           (1'b0),
-    .mbist_csb0_i         (1'b1),
+    .mbist_csb0_2k_i      (1'b1),
+    .mbist_csb0_1k_i      (1'b1),
     .mbist_web0_i         (1'b1),
     .mbist_wmask0_i       (4'b0),
-    .mbist_addr0_i        (8'b0),
+    .mbist_addr0_i        (9'b0),
     .mbist_din0_i         (32'b0),
-    .mbist_csb1_i         (1'b1),
-    .mbist_addr1_i        (8'b0),
+    .mbist_csb1_2k_i      (1'b1),
+    .mbist_csb1_1k_i      (1'b1),
+    .mbist_addr1_i        (9'b0),
     .mbist_rd_p1_i        (1'b0),
     .mbist_rdata_o        (bpu_mbist_rdata_unused)
   );

@@ -81,6 +81,11 @@ module tb_top;
     .comm_br_mispred_i     (vif.comm_br_mispred_i),
     .comm_target_pc_i      (vif.comm_target_pc_i),
 
+    .wb_dig_valid_i        (1'b0),
+    .wb_dig_is_load_i      (1'b0),
+    .wb_dig_is_a0_i        (1'b0),
+    .wb_dig_data_i         (10'd0),
+
     .obs_ftq_ready_o       (vif.obs_ftq_ready_o),
     .obs_s1_valid_o        (vif.obs_s1_valid_o),
     .obs_s1_start_pc_o     (vif.obs_s1_start_pc_o),

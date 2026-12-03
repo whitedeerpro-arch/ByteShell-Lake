@@ -2156,15 +2156,30 @@ def write_sdc(
         if has_rst:
             lines.append("set_false_path -from [get_ports rst_ni]")
             # Functional-mode quasi-static DFT core reset isolation (cpu_rst_ni = rst_ni & ~mbist_en):
-            # held 1 in functional mode (toggles only on JTAG MBIST entry/exit; buffered in PnR).
+            # Use set_false_path -through (NOT set_case_analysis 1) so repair_design builds a proper
+            # balanced multi-level Reset Tree instead of leaving ~4,000 RESET_B pins unbuffered!
             lines += [
                 "set cpu_rst_pins [get_pins -quiet u_cpu/*/RESET_B]",
                 "if {[llength $cpu_rst_pins] > 0} {",
                 "  set cpu_rst_net [get_nets -of_objects [lindex $cpu_rst_pins 0]]",
                 "  set cpu_rst_drv [get_pins -quiet -of_objects $cpu_rst_net -filter {direction==output}]",
-                "  if {[llength $cpu_rst_drv] > 0} { set_case_analysis 1 $cpu_rst_drv }",
+                "  if {[llength $cpu_rst_drv] > 0} { set_false_path -through $cpu_rst_drv }",
                 "}",
             ]
+        # Factory-DFT MBIST runs at half-rate (2-cycle multicycle) during test mode (mbist_en=1),
+        # preventing cross-die 4-corner 10-macro MBIST distribution from gating functional CPU Fmax.
+        lines += [
+            "set mbist_clk_pins [get_pins -quiet u_mbist_ctrl/*/CLK]",
+            "if {[llength $mbist_clk_pins] > 0} {",
+            "  set mbist_regs [get_cells -quiet -of_objects $mbist_clk_pins]",
+            "  if {[llength $mbist_regs] > 0} {",
+            "    set_multicycle_path 2 -setup -from $mbist_regs",
+            "    set_multicycle_path 1 -hold  -from $mbist_regs",
+            "    set_multicycle_path 2 -setup -to   $mbist_regs",
+            "    set_multicycle_path 1 -hold  -to   $mbist_regs",
+            "  }",
+            "}",
+        ]
         if has_jtag_tck:
             main_grp = "{clk vclk}" if post_route else "{clk}"
             lines += [
@@ -2411,9 +2426,9 @@ def _compute_plan_c_die(
     if stdcell_area_um2 <= 0.0:
         # Sensible fallback if synth_info wasn't passed (e.g. resuming from pre-existing netlist)
         stdcell_area_um2 = 3.05e6 if prof.name == "hs" else 2.20e6
-    raw_std_util_target = 0.42
+    raw_std_util_target = 0.36 if (sram_2kb + sram_1kb) >= 10 else 0.42
     core_area_needed = macro_halo_area + (stdcell_area_um2 / raw_std_util_target)
-    ar = 1.09
+    ar = 1.11 if (sram_2kb + sram_1kb) >= 10 else 1.09
     min_h = 2750.0
     min_w = 3000.0
     h_raw = max(min_h, math.sqrt(core_area_needed / ar) + 30.0)
@@ -2545,7 +2560,10 @@ def _tcl_purge_dangling_signal_outputs(
     if legalize_if_changed:
         lines += [
             "if {[lindex $_purge_res 0] > 0} {",
-            "  detailed_placement",
+            "  if {[catch {detailed_placement -max_displacement [list 800 500]} _dpl_err]} {",
+            "    puts \"INFO_DPL_RETRY: widening displacement ($_dpl_err)\"",
+            "    detailed_placement -max_displacement [list 2000 1500]",
+            "  }",
             "  check_placement -verbose",
             "}",
         ]
@@ -3196,11 +3214,11 @@ def run_checkpointed_pnr(
             vtxt = synth_v.read_text()
             n2k = len(re.findall(r"\bsky130_sram_2kbyte_1rw1r_32x512_8\s+", vtxt))
             n1k = len(re.findall(r"\bsky130_sram_1kbyte_1rw1r_32x256_8\s+", vtxt))
-        if n2k == 4 and n1k == 4:
+        if (n2k == 4 and n1k == 4) or (n2k == 6 and n1k == 4):
             std_area = float(synth_info.get("synth_stdcell_area_um2", 0.0)) if synth_info else 0.0
             die_area = _compute_plan_c_die(std_area, sram_2kb=n2k, sram_1kb=n1k, sc_lib=prof)
             print(
-                f"  [plan_c] Dynamic default die for {prof.name} (std_area={std_area/1e6:.3f} mm2): "
+                f"  [plan_c] Dynamic default die for {prof.name} ({n2k}x2KB+{n1k}x1KB, std_area={std_area/1e6:.3f} mm2): "
                 f"{die_area[2]:.0f} x {die_area[3]:.0f} um ({die_area[2]*die_area[3]/1e6:.3f} mm2)",
                 flush=True,
             )
@@ -3310,6 +3328,7 @@ proc place_macro_exact {{m x_um y_um orient dbu}} {{
 set macros {{}}
 set ic_macros {{}}
 set dc_macros {{}}
+set ftb_macros {{}}
 set tage_macros {{}}
 foreach inst [$blk getInsts] {{
   if {{[[$inst getMaster] getType] eq "BLOCK"}} {{
@@ -3319,6 +3338,8 @@ foreach inst [$blk getInsts] {{
       lappend ic_macros $inst
     }} elseif {{[string match -nocase "*dcache*" $nm]}} {{
       lappend dc_macros $inst
+    }} elseif {{[string match -nocase "*ftb*" $nm]}} {{
+      lappend ftb_macros $inst
     }} else {{
       lappend tage_macros $inst
     }}
@@ -3327,12 +3348,13 @@ foreach inst [$blk getInsts] {{
 set n_mac [llength $macros]
 puts "HARD_MACROS_FOUND: $n_mac"
 
-set use_plan_c [expr {{{use_plan_c_flag} && $n_mac == 8 && [llength $ic_macros] == 2 && [llength $dc_macros] == 2 && [llength $tage_macros] == 4}}]
+set use_plan_c [expr {{{use_plan_c_flag} && (($n_mac == 8 && [llength $ftb_macros] == 0) || ($n_mac == 10 && [llength $ftb_macros] == 2)) && [llength $ic_macros] == 2 && [llength $dc_macros] == 2 && [llength $tage_macros] == 4}}]
 puts "FLOORPLAN_MODE: [expr {{$use_plan_c ? "plan_c" : "auto"}}]"
 
 if {{$use_plan_c}} {{
   set ic_sorted   [lsort -command cmp_inst $ic_macros]
   set dc_sorted   [lsort -command cmp_inst $dc_macros]
+  set ftb_sorted  [lsort -command cmp_inst $ftb_macros]
   set tage_sorted [lsort -command cmp_inst $tage_macros]
 
   set mw_2k [expr {{[[[lindex $ic_sorted 0] getMaster] getWidth] / $dbu}}]
@@ -3362,6 +3384,17 @@ if {{$use_plan_c}} {{
   place_macro_exact [lindex $tage_sorted 2] $x_t0 $y_t_top MY $dbu
   place_macro_exact [lindex $tage_sorted 3] $x_t1 $y_t_top R0 $dbu
 
+  # 3B. Optional v1.4 North-Center Face-to-Face 2x2KB SRAM-FTB HI/LO right beside NW TAGE!
+  #     OpenRAM 2KB pins sit on TOP(met4) + RIGHT(met3); R180 flips pins to BOTTOM + LEFT so
+  #     ALL FTB pins face directly into NW TAGE (x_t1 R0 RIGHT edge) & the BPU/FTQ stdcell zone below!
+  if {{[llength $ftb_sorted] == 2}} {{
+    set x_ftb [find_pdn_safe_coord [expr {{$x_t1 + $mw_1k + 125.0}}] $mw_2k $cx0 {sx_p} {sx_o} [expr {{$x_t1 + $mw_1k + 80.0}}] [expr {{$cx1 - $mw_2k - 30.0}}] 0.0 0]
+    set y_ftb_top [find_pdn_safe_coord [expr {{$cy1 - 85.0 - $mh_2k}}] $mh_2k $cy0 {sy_p} {sy_o} [expr {{$y_c1 + $mh_2k + 550.0}}] [expr {{$cy1 - 24.0}}] {prof.site_h_um} 1]
+    set y_ftb_bot [find_pdn_safe_coord [expr {{$y_ftb_top - 510.0}}] $mh_2k $cy0 {sy_p} {sy_o} [expr {{$y_c1 + $mh_2k + 250.0}}] [expr {{$y_ftb_top - $mh_2k - 75.0}}] {prof.site_h_um} 1]
+    place_macro_exact [lindex $ftb_sorted 0] $x_ftb $y_ftb_bot R180 $dbu
+    place_macro_exact [lindex $ftb_sorted 1] $x_ftb $y_ftb_top R180 $dbu
+  }}
+
   # 4. Domain-Aware IO Pin Placement (v1.2: imem on West edge near I$/FTQ; jtag/dft on NE top!)
   set imem_pins {{}}; set dmem_pins {{}}; set mmio_pins {{}}; set csr_pins {{}}; set clk_pins {{}}; set dft_pins {{}}
   foreach bt [$blk getBTerms] {{
@@ -3380,20 +3413,37 @@ if {{$use_plan_c}} {{
       lappend clk_pins $bn
     }}
   }}
-  set imem_hi [expr {{int(min(1050.0, $die_h - 40.0))}}]
-  set dmem_lo [expr {{int(max(1200.0, $die_w - 1150.0))}}]
-  set dmem_hi [expr {{int($die_w - 40.0)}}]
   set dc_top  [expr {{$y_c1 + $mh_2k}}]
-  set mmio_lo [expr {{int($dc_top + 10.0)}}]
-  set mmio_hi [expr {{int(min($die_h * 0.58, $dc_top + 700.0))}}]
-  set csr_lo  [expr {{int($die_h * 0.62)}}]
-  set csr_hi  [expr {{int($die_h - 100.0)}}]
-  set clk_lo  [expr {{int($die_w * 0.50 - 150.0)}}]
-  set clk_hi  [expr {{int($die_w * 0.50 + 150.0)}}]
-  set dft_lo  [expr {{int($die_w * 0.50 + 200.0)}}]
-  set dft_hi  [expr {{int($die_w - 100.0)}}]
-
-  if {{[llength $imem_pins] > 0}} {{ set_io_pin_constraint -pin_names $imem_pins -region "left:40-$imem_hi" }}
+  if {{[llength $ftb_sorted] == 2}} {{
+    # v1.4 10-Macro Plan C-10: place imem/dmem/clk/rst in 100% macro-free perimeter windows
+    # so zero top-level bus/clock/reset wires detour over 683 um OpenRAM macros!
+    set imem_lo [expr {{int($dc_top + 30.0)}}]
+    set imem_hi [expr {{int($y_t_bot - 30.0)}}]
+    set dmem_lo [expr {{int(max($x_sw + $mw_2k + 850.0, $x_se - 1150.0))}}]
+    set dmem_hi [expr {{int($x_se - 25.0)}}]
+    set mmio_lo [expr {{int($dc_top + 20.0)}}]
+    set mmio_hi [expr {{int(min($die_h * 0.58, $dc_top + 750.0))}}]
+    set csr_lo  [expr {{int($die_h * 0.62)}}]
+    set csr_hi  [expr {{int($die_h - 100.0)}}]
+    set clk_lo  [expr {{int($x_ftb + $mw_2k + 50.0)}}]
+    set clk_hi  [expr {{int($x_ftb + $mw_2k + 350.0)}}]
+    set dft_lo  [expr {{int($x_ftb + $mw_2k + 400.0)}}]
+    set dft_hi  [expr {{int($die_w - 100.0)}}]
+    if {{[llength $imem_pins] > 0}} {{ set_io_pin_constraint -pin_names $imem_pins -region "left:$imem_lo-$imem_hi" }}
+  }} else {{
+    set imem_hi [expr {{int(min(1050.0, $die_h - 40.0))}}]
+    set dmem_lo [expr {{int(max(1200.0, $die_w - 1150.0))}}]
+    set dmem_hi [expr {{int($die_w - 40.0)}}]
+    set mmio_lo [expr {{int($dc_top + 10.0)}}]
+    set mmio_hi [expr {{int(min($die_h * 0.58, $dc_top + 700.0))}}]
+    set csr_lo  [expr {{int($die_h * 0.62)}}]
+    set csr_hi  [expr {{int($die_h - 100.0)}}]
+    set clk_lo  [expr {{int($die_w * 0.50 - 150.0)}}]
+    set clk_hi  [expr {{int($die_w * 0.50 + 150.0)}}]
+    set dft_lo  [expr {{int($die_w * 0.50 + 200.0)}}]
+    set dft_hi  [expr {{int($die_w - 100.0)}}]
+    if {{[llength $imem_pins] > 0}} {{ set_io_pin_constraint -pin_names $imem_pins -region "left:40-$imem_hi" }}
+  }}
   if {{[llength $dmem_pins] > 0}} {{ set_io_pin_constraint -pin_names $dmem_pins -region "bottom:$dmem_lo-$dmem_hi" }}
   if {{[llength $mmio_pins] > 0}} {{ set_io_pin_constraint -pin_names $mmio_pins -region "right:$mmio_lo-$mmio_hi" }}
   if {{[llength $csr_pins]  > 0}} {{ set_io_pin_constraint -pin_names $csr_pins  -region "right:$csr_lo-$csr_hi" }}
@@ -3442,6 +3492,22 @@ if {{$n_mac > 0}} {{
   add_pdn_connect -grid macro_grid -layers {{met4 met5}}
 }}
 pdngen
+
+if {{$use_plan_c && [llength $ftb_sorted] == 2}} {{
+  # Hard placement blockages in narrow back-edge slivers behind peripheral SRAMs
+  # to prevent stdcells from getting trapped behind 683 um macros and causing 8-9 mm routing detours.
+  proc add_sliver_blockage {{blk x0_um y0_um x1_um y1_um dbu}} {{
+    if {{$x1_um <= $x0_um + 1.0 || $y1_um <= $y0_um + 1.0}} return
+    odb::dbBlockage_create $blk [expr {{int(round($x0_um * $dbu))}}] [expr {{int(round($y0_um * $dbu))}}] [expr {{int(round($x1_um * $dbu))}}] [expr {{int(round($y1_um * $dbu))}}]
+    puts [format "SLIVER_BLOCKAGE: (%.1f, %.1f) - (%.1f, %.1f) um" $x0_um $y0_um $x1_um $y1_um]
+  }}
+  add_sliver_blockage $blk $cx0 [expr {{$y_c0 - 12.0}}] $x_sw [expr {{$y_c1 + $mh_2k + 12.0}}] $dbu
+  add_sliver_blockage $blk $cx0 $cy0 [expr {{$x_sw + $mw_2k + 12.0}}] $y_c0 $dbu
+  add_sliver_blockage $blk [expr {{$x_se + $mw_2k}}] [expr {{$y_c0 - 12.0}}] $cx1 [expr {{$y_c1 + $mh_2k + 12.0}}] $dbu
+  add_sliver_blockage $blk [expr {{$x_se - 12.0}}] $cy0 $cx1 $y_c0 $dbu
+  add_sliver_blockage $blk $cx0 [expr {{$y_t_bot - 12.0}}] $x_t0 $cy1 $dbu
+  add_sliver_blockage $blk $cx0 [expr {{min($y_t_top + $mh_1k, $y_ftb_top + $mh_2k)}}] [expr {{$x_ftb + $mw_2k + 12.0}}] $cy1 $dbu
+}}
 
 write_db {odb_out}
 """)
@@ -3503,11 +3569,20 @@ write_db {odb_out}
             raise FileNotFoundError(f"Missing prerequisite checkpoint: {odb_in}")
 
         site_w_dbu = prof.site_w_um * 1000.0
+        place_purge_block = (
+            _tcl_purge_dangling_signal_outputs(
+                max_passes=purge_dangling_max_passes,
+                legalize_if_changed=False,
+            )
+            if purge_dangling_outputs
+            else ""
+        )
         tcl = work / "02_stage_place.tcl"
         tcl.write_text(f"""
 {_tcl_load_libs(extra_lib_tt, extra_lib_ss, extra_lib_ff, sc_lib=prof, sram2k_lib=sram2k_patched, sram1k_lib=sram1k_patched)}
 read_db {odb_in}
 {_tcl_common_post_db(sdc_pre, has_clk=has_clk, propagated_clk=False, sc_lib=prof)}
+{place_purge_block}
 
 set db [ord::get_db]
 set blk [[$db getChip] getBlock]
@@ -3528,21 +3603,33 @@ foreach inst [$blk getInsts] {{
     set std_area_pad [expr {{$std_area_pad + ($iw + 2.0 * $site_w) * $ih}}]
   }}
 }}
+foreach blk_obj [$blk getBlockages] {{
+  set bb [$blk_obj getBBox]
+  set fixed_area [expr {{$fixed_area + double([$bb getDX]) * double([$bb getDY])}}]
+}}
 set core [$blk getCoreArea]
 set core_area [expr {{double([$core dx]) * double([$core dy])}}]
 set avail_area [expr {{max(1.0, $core_area - $fixed_area)}}]
 set eff_util [expr {{$std_area_pad / $avail_area}}]
-set base_dens [expr {{$n_mac > 0 ? 0.58 : 0.65}}]
+set base_dens [expr {{$n_mac >= 10 ? 0.52 : ($n_mac > 0 ? 0.58 : 0.65)}}]
 set gp_dens [expr {{max($base_dens, min(0.92, $eff_util + 0.08))}}]
 puts [format "AUTO_GP_DENSITY: eff_util=%.3f -> gp_dens=%.3f (macros=%d, site_w=%.0f)" $eff_util $gp_dens $n_mac $site_w]
-{gp_cmd}
-detailed_placement
+if {{$n_mac >= 10}} {{
+  global_placement{td_flag} -routability_driven -routability_max_inflation_iter 2 -routability_max_bloat_iter 1 -density $gp_dens -pad_left 1 -pad_right 1
+}} else {{
+  {gp_cmd}
+}}
+if {{[catch {{detailed_placement -max_displacement [list 400 250]}} _dpl_p1]}} {{
+  detailed_placement -max_displacement [list 1500 1000]
+}}
 estimate_parasitics -placement
 {_tcl_report_3corner_block("POST_PLACE", period_ns)}
 repair_design -max_wire_length 4000
 catch {{ repair_tie_fanout -separation 0 {prof.conb_cell}/HI }}
 catch {{ repair_tie_fanout -separation 0 {prof.conb_cell}/LO }}
-detailed_placement
+if {{[catch {{detailed_placement -max_displacement [list 800 500]}} _dpl_p2]}} {{
+  detailed_placement -max_displacement [list 2000 1500]
+}}
 check_placement -verbose
 estimate_parasitics -placement
 {_tcl_report_3corner_block("POST_REPAIR", period_ns)}
@@ -3574,16 +3661,23 @@ puts "PLACE_SS_WNS: [sta::worst_slack -corner ss -max]"
 
         clk_bufs_tcl = " ".join(prof.clk_buf_list)
         cts_block = f"""
+# Ensure high-fanout internal reset tree (e.g. cpu_rst_n) is fully buffered before CTS
+estimate_parasitics -placement
+repair_design -max_wire_length 4000
+if {{[catch {{detailed_placement -max_displacement [list 400 250]}} _dpl_rst]}} {{
+  detailed_placement -max_displacement [list 1200 600]
+}}
 clock_tree_synthesis -root_buf {prof.clk_root_buf} \\
   -buf_list {{{clk_bufs_tcl}}} \\
   -wire_unit 40 -distance_between_buffers 300 -balance_levels \\
   -sink_clustering_enable -sink_clustering_size 30 -sink_clustering_max_diameter 60
-set_propagated_clock [all_clocks]
+read_sdc {sdc_post}
+set_propagated_clock [get_clocks -quiet {{clk jtag_tck}}]
 estimate_parasitics -placement
 repair_clock_nets
 detailed_placement
-repair_timing -setup -slack_margin 0.10 -max_buffer_percent 15
-repair_timing -hold  -slack_margin 0.05 -allow_setup_violations -max_buffer_percent 60
+repair_timing -setup -slack_margin 0.15 -max_buffer_percent 20
+repair_timing -hold  -slack_margin 0.05 -max_buffer_percent 60
 """ if has_clk else """
 puts "INFO_COMB_BLOCK: No clk_i port; skipping clock_tree_synthesis and running setup timing repair."
 estimate_parasitics -placement
@@ -3607,7 +3701,14 @@ read_db {odb_in}
 
 {cts_block}
 {cts_purge_block}
-detailed_placement
+if {{[catch {{detailed_placement -max_displacement [list 800 500]}} _dpl_err]}} {{
+  puts "INFO_DPL_RETRY: widening displacement after hold repair ($_dpl_err)"
+  if {{[catch {{detailed_placement -max_displacement [list 2000 1500]}} _dpl_err2]}} {{
+    puts "INFO_DPL_INCR_GP: running incremental global_placement ($_dpl_err2)"
+    global_placement -incremental -density 0.65 -pad_left 1 -pad_right 1
+    detailed_placement -max_displacement [list 2000 1500]
+  }}
+}}
 check_placement -verbose
 estimate_parasitics -placement
 {_tcl_report_3corner_block("POST_CTS", period_ns)}
@@ -3654,10 +3755,26 @@ read_db {odb_in}
 {_tcl_common_post_db(sdc_post, has_clk=has_clk, propagated_clk=True, sc_lib=prof)}
 {grt_purge_block}
 # Run global_route BEFORE filler_placement to avoid 370k+ filler bloat in FastRoute (~8.5x lower RAM)
-# Save explicit -guide_file so Stage 5 DRT reuses FastRoute's clean guides directly!
-global_route -guide_file {grt_guides} -congestion_iterations 40 -allow_congestion
+# Pass 1: Initial 3D GRT + real 3D RC timing repair (setup + hold)
+global_route -guide_file {grt_guides} -congestion_iterations 40 -allow_congestion -verbose
+estimate_parasitics -global_routing
+{_tcl_report_3corner_block("POST_GRT_PASS1", period_ns)}
+puts "=== POST_GRT_PASS1_TOP5_TT ==="
+report_checks -corner tt -path_delay max -group_count 5 -format summary
+repair_timing -setup -slack_margin 0.15 -max_buffer_percent 15
+repair_timing -hold  -slack_margin 0.05 -max_buffer_percent 15
+if {{[catch {{detailed_placement -max_displacement [list 400 250]}} _dpl_grt]}} {{
+  detailed_placement -max_displacement [list 1200 600]
+}}
+check_placement -verbose
+# Pass 2: Final 3D GRT after post-GRT timing repair (explicit -verbose for congestion/wirelength metrics)
+global_route -guide_file {grt_guides} -congestion_iterations 40 -allow_congestion -verbose
 estimate_parasitics -global_routing
 {_tcl_report_3corner_block("POST_GRT", period_ns)}
+puts "=== POST_GRT_TOP5_TT_SETUP ==="
+report_checks -corner tt -path_delay max -group_count 5 -format summary
+puts "=== POST_GRT_TOP3_FF_HOLD ==="
+report_checks -corner ff -path_delay min -group_count 3 -format summary
 set_power_activity -global -activity 0.12 -duty 0.5
 puts "=== POST_GRT_POWER_TT_ACT_0.12 ==="
 report_power -corner tt
@@ -3665,6 +3782,7 @@ puts "=== POST_GRT_PDN_CHECK ==="
 catch {{ check_power_grid -net VPWR }}
 catch {{ check_power_grid -net VGND }}
 
+write_db {work / "04_grt_prefill.odb"}
 filler_placement {{{fillers_tcl}}}
 add_global_connection -net VPWR -inst_pattern {{.*}} -pin_pattern {{^VPWR$|^VPB$|^vccd1$}} -power
 add_global_connection -net VGND -inst_pattern {{.*}} -pin_pattern {{^VGND$|^VNB$|^vssd1$}} -ground

@@ -131,6 +131,10 @@ public:
     dut_->comm_br_taken_i      = 0;
     dut_->comm_br_mispred_i    = 0;
     dut_->comm_target_pc_i     = 0;
+    dut_->wb_dig_valid_i       = 0;
+    dut_->wb_dig_is_load_i     = 0;
+    dut_->wb_dig_is_a0_i       = 0;
+    dut_->wb_dig_data_i        = 0;
   }
 
   void eval() { dut_->eval(); }

@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: MIT
-// CoreKernel-O2 Block A: s1 16-entry Fully-Associative FTB-style uBTB
-//                        + s2 32-entry 2-Way Set-Associative FTB (BPU_PROFILE == 1)
+// CoreKernel-O2 Block A (v1.4): s1 16-entry Fully-Associative uBTB
+//                             + s2 512-entry Full-64b OpenRAM SRAM-FTB (2 x 2KB, BPU_PROFILE == 1)
+//
+// SRAM-FTB Packing (2 x sky130_sram_2kbyte_1rw1r_32x512_8, ADDR_W = 9, ZERO aliasing!):
+//   Bijective index: idx[8:0] = pc[8:0] ^ pc[17:9], Tag = pc[30:9] (22b -> 100% exact 31b PC match!)
+//   FTB_HI (Macro #8): { valid[31], tag[30:9], cfi_offset[8:7], cfi_is_rvc[6], cfi_type[5:3], 3'b000 }
+//   FTB_LO (Macro #9): { 1'b0, full_target[30:0] }
+//   - 512-cycle MBIST-safe reset-clear FSM zeroes valid bits without 512 valid FFs.
+//   - 1-cycle zero-RMW commit write on taken CFI; exact meta[62]-qualified 1-cycle poison on ghost CFI.
+//   - ZERO combinational logic between OpenRAM dout1 and s2 capture flops (negedge-launch compliant!).
+//   - Strict Port-0-Write / Port-1-Read same-address collision guard (0 OpenRAM violations).
 //
 // Synthesis compatibility: Verilator 4.028 (-Wall), Yosys 0.38 / sv2v, VCS 2018.09.
-// Large payload arrays intentionally omit async reset to map to compact SKY130 dfxtp_2 FFs.
 
 `timescale 1ns/1ps
 `include "core_defs.svh"
@@ -11,38 +19,53 @@
 module core_bpu_ubtb #(
   parameter int BPU_PROFILE = 1
 ) (
-  input  logic        clk_i,
-  input  logic        rst_ni,
+  input  logic             clk_i,
+  input  logic             rst_ni,
 
   // s1 (B0) fast 0-bubble uBTB lookup
-  input  logic        s1_fire_i,
-  input  logic [30:0] s1_pc_i,
-  output logic        s1_hit_o,
-  output logic [1:0]  s1_cfi_offset_o,
-  output logic        s1_cfi_is_rvc_o,
-  output logic [2:0]  s1_cfi_type_o,
-  output logic [30:0] s1_target_o,
-  output logic        s1_taken_o,
+  input  logic             s1_fire_i,
+  input  logic [30:0]      s1_pc_i,
+  output logic             s1_hit_o,
+  output logic [1:0]       s1_cfi_offset_o,
+  output logic             s1_cfi_is_rvc_o,
+  output logic [2:0]       s1_cfi_type_o,
+  output logic [30:0]      s1_target_o,
+  output logic             s1_taken_o,
   // Fast pre-decoded RAS push/pop & call-delta bypass (breaks uBTB -> u_bpu -> u_ras critical path!)
-  output logic        s1_is_call_o,
-  output logic        s1_is_ret_o,
-  output logic [2:0]  s1_call_delta_o,
+  output logic             s1_is_call_o,
+  output logic             s1_is_ret_o,
+  output logic [2:0]       s1_call_delta_o,
 
-  // s2 (B1) 64-entry 2-way FTB lookup (BPU_PROFILE == 1)
-  input  logic [30:0] s2_pc_i,
-  output logic        s2_hit_o,
-  output logic [1:0]  s2_cfi_offset_o,
-  output logic        s2_cfi_is_rvc_o,
-  output logic [2:0]  s2_cfi_type_o,
-  output logic [30:0] s2_target_o,
-  output logic        s2_taken_o,
+  // B0 -> B1 OpenRAM Port 1 SRAM-FTB read launch (aligned with TAGE sram_rd_idx_i on pc_next!)
+  input  logic             ftb_rd_en_i,
+  input  logic [8:0]       ftb_rd_idx_i,
+
+  // s2 (B1) 512-entry SRAM-FTB lookup outputs (BPU_PROFILE == 1)
+  input  logic [30:0]      s2_pc_i,
+  output logic             s2_hit_o,
+  output logic [1:0]       s2_cfi_offset_o,
+  output logic             s2_cfi_is_rvc_o,
+  output logic [2:0]       s2_cfi_type_o,
+  output logic [30:0]      s2_target_o,
+  output logic             s2_taken_o,
 
   // Commit-time training
-  input  bpu_train_t  train_i
+  input  bpu_train_t       train_i,
+
+  // Timing-Safe MBIST Sideband (2 x 2KB OpenRAM SRAM-FTB HI/LO, Macros 8..9)
+  input  logic             mbist_en_i,
+  input  logic             mbist_csb0_i,
+  input  logic             mbist_web0_i,
+  input  logic [3:0]       mbist_wmask0_i,
+  input  logic [8:0]       mbist_addr0_i,
+  input  logic [31:0]      mbist_din0_i,
+  input  logic             mbist_csb1_i,
+  input  logic [8:0]       mbist_addr1_i,
+  input  logic             mbist_rd_p1_i,
+  output logic [1:0][31:0] mbist_rdata_o
 );
 
-  localparam int UBTB_N   = 16;
-  localparam int FTB_SETS = 32; // 64-entry 2-way FTB (2x v1.2 capacity, compact area, zero new SRAMs!)
+  localparam int UBTB_N = 16;
 
   // ==========================================================================
   // 1. s1 16-Entry Fully-Associative uBTB (Clock-LRU replacement)
@@ -267,161 +290,210 @@ module core_bpu_ubtb #(
 `endif
 
   // ==========================================================================
-  // 2. s2 64-Entry 2-Way Set-Associative FTB (BPU_PROFILE == 1 only)
-  //    Bijective XOR-folded set index: pc[4:0] ^ {pc[7:5], pc[9:8]} -> 26-bit tag pc[30:5] (0% aliasing!)
+  // 2. s2 512-Entry Full-64b OpenRAM SRAM-FTB (2 x 2KB, BPU_PROFILE == 1 only)
+  //    Bijective index: pc[8:0] ^ pc[17:9] + 22-bit tag pc[30:9] -> 0% PC aliasing!
+  //    FTB_HI (Macro #8): { valid[31], tag[30:9], off[8:7], rvc[6], type[5:3], 3'b000 }
+  //    FTB_LO (Macro #9): { 1'b0, full_target[30:0] }
   // ==========================================================================
   generate
     if (BPU_PROFILE != 0) begin : gen_ftb
-      logic [FTB_SETS-1:0] ftb_valid0_q;
-      logic [FTB_SETS-1:0] ftb_valid1_q;
-      logic [FTB_SETS-1:0] ftb_lru_q; // Unreset dfxtp (guarded by !valid0 / !valid1!)
+      // 512-cycle MBIST-safe reset-clear FSM (eliminates 512 valid FFs & clears post-MBIST residue!)
+      logic        ftb_clr_active_q;
+      logic [8:0]  ftb_clr_addr_q;
 
-      // Payload arrays (no async reset -> compact dfxtp_2)
-      logic [25:0] ftb_tag0_q  [0:FTB_SETS-1];
-      logic [25:0] ftb_tag1_q  [0:FTB_SETS-1];
-      logic [1:0]  ftb_off0_q  [0:FTB_SETS-1];
-      logic [1:0]  ftb_off1_q  [0:FTB_SETS-1];
-      logic [FTB_SETS-1:0] ftb_rvc0_q;
-      logic [FTB_SETS-1:0] ftb_rvc1_q;
-      logic [2:0]  ftb_type0_q [0:FTB_SETS-1];
-      logic [2:0]  ftb_type1_q [0:FTB_SETS-1];
-      logic [30:0] ftb_tgt0_q  [0:FTB_SETS-1];
-      logic [30:0] ftb_tgt1_q  [0:FTB_SETS-1];
+      // 2-stage valid tracking aligned with OpenRAM Port-1 negedge-launch + posedge capture flop
+      logic        p1_ftb_valid_q;
+      logic        s2_ftb_valid_q;
 
-      // Pipeline FTB lookup into S1 (using s1_pc_i = pc_q, latched on s1_fire_i -> s2_ftb_*_q)
-      logic [4:0]  s1_ftb_set;
-      logic [25:0] s1_ftb_tag;
-      logic        s1_ftb_hit0;
-      logic        s1_ftb_hit1;
-      logic        s1_ftb_hit_comb;
-      logic [1:0]  s1_ftb_off_comb;
-      logic        s1_ftb_rvc_comb;
-      logic [2:0]  s1_ftb_type_comb;
-      logic [30:0] s1_ftb_tgt_comb;
+      logic [31:0] ftb_hi_dout0, ftb_hi_dout1;
+      logic [31:0] ftb_lo_dout0, ftb_lo_dout1;
+      logic [31:0] ftb_hi_mbist_d0_q, ftb_hi_mbist_d1_q;
+      logic [31:0] ftb_lo_mbist_d0_q, ftb_lo_mbist_d1_q;
 
-      logic        s2_hit_q;
-      logic [1:0]  s2_off_q;
-      logic        s2_rvc_q;
-      logic [2:0]  s2_type_q;
-      logic [30:0] s2_tgt_q;
+      // Direct capture flops: ZERO combinational logic between OpenRAM dout1 and D (no async reset!)
+      logic [31:0] s2_ftb_hi_q;
+      logic [31:0] s2_ftb_lo_q;
 
-      // Bijective XOR-folded set index avoiding pc[7:6] <-> RVC +1/+2 return-offset collisions!
-      assign s1_ftb_set  = s1_pc_i[4:0] ^ {s1_pc_i[7:5], s1_pc_i[9:8]};
-      assign s1_ftb_tag  = s1_pc_i[30:5];
-      assign s1_ftb_hit0 = ftb_valid0_q[s1_ftb_set] && (ftb_tag0_q[s1_ftb_set] == s1_ftb_tag);
-      assign s1_ftb_hit1 = ftb_valid1_q[s1_ftb_set] && (ftb_tag1_q[s1_ftb_set] == s1_ftb_tag);
+      // Commit-time Port-0 write control (1-cycle zero-RMW!)
+      logic [8:0]  tr_ftb_idx;
+      logic [21:0] tr_ftb_tag;
+      logic        tr_ftb_alloc;
+      logic        tr_ftb_poison;
+
+      logic        p0_hi_csb0, p0_hi_web0;
+      logic [3:0]  p0_hi_wmask;
+      logic [8:0]  p0_hi_addr;
+      logic [31:0] p0_hi_din;
+
+      logic        p0_lo_csb0, p0_lo_web0;
+      logic [3:0]  p0_lo_wmask;
+      logic [8:0]  p0_lo_addr;
+      logic [31:0] p0_lo_din;
+
+      logic        ftb_p0_we;
+      logic        ftb_p1_coll;
+      logic        ftb_csb1;
+
+      assign tr_ftb_idx    = train_i.start_pc[8:0] ^ train_i.start_pc[17:9];
+      assign tr_ftb_tag    = train_i.start_pc[30:9];
+      assign tr_ftb_alloc  = tr_en && train_i.actual_taken && !ftb_clr_active_q && !mbist_en_i;
+      // Only invalidate on ghost block if S2 FTB actually hit (meta[62]==1 -> zero false wipes!)
+      assign tr_ftb_poison = tr_poison && train_i.meta[62] && !ftb_clr_active_q && !mbist_en_i;
 
       always_comb begin
-        s1_ftb_hit_comb = s1_ftb_hit0 || s1_ftb_hit1;
-        if (s1_ftb_hit0) begin
-          s1_ftb_off_comb   = ftb_off0_q[s1_ftb_set];
-          s1_ftb_rvc_comb   = ftb_rvc0_q[s1_ftb_set];
-          s1_ftb_type_comb  = ftb_type0_q[s1_ftb_set];
-          s1_ftb_tgt_comb   = ftb_tgt0_q[s1_ftb_set];
-        end else if (s1_ftb_hit1) begin
-          s1_ftb_off_comb   = ftb_off1_q[s1_ftb_set];
-          s1_ftb_rvc_comb   = ftb_rvc1_q[s1_ftb_set];
-          s1_ftb_type_comb  = ftb_type1_q[s1_ftb_set];
-          s1_ftb_tgt_comb   = ftb_tgt1_q[s1_ftb_set];
+        p0_hi_csb0  = 1'b1;
+        p0_hi_web0  = 1'b1;
+        p0_hi_wmask = 4'b0000;
+        p0_hi_addr  = tr_ftb_idx;
+        p0_hi_din   = 32'd0;
+
+        p0_lo_csb0  = 1'b1;
+        p0_lo_web0  = 1'b1;
+        p0_lo_wmask = 4'b0000;
+        p0_lo_addr  = tr_ftb_idx;
+        p0_lo_din   = 32'd0;
+
+        if (ftb_clr_active_q && !mbist_en_i) begin
+          p0_hi_csb0  = 1'b0;
+          p0_hi_web0  = 1'b0;
+          p0_hi_wmask = 4'b1111;
+          p0_hi_addr  = ftb_clr_addr_q;
+          p0_hi_din   = 32'd0;
+
+          p0_lo_csb0  = 1'b0;
+          p0_lo_web0  = 1'b0;
+          p0_lo_wmask = 4'b1111;
+          p0_lo_addr  = ftb_clr_addr_q;
+          p0_lo_din   = 32'd0;
+        end else if (tr_ftb_alloc) begin
+          p0_hi_csb0  = 1'b0;
+          p0_hi_web0  = 1'b0;
+          p0_hi_wmask = 4'b1111;
+          p0_hi_addr  = tr_ftb_idx;
+          p0_hi_din   = {1'b1, tr_ftb_tag, train_i.cfi_offset,
+                         train_i.cfi_is_rvc, train_i.cfi_type, 3'b000};
+
+          p0_lo_csb0  = 1'b0;
+          p0_lo_web0  = 1'b0;
+          p0_lo_wmask = 4'b1111;
+          p0_lo_addr  = tr_ftb_idx;
+          p0_lo_din   = {1'b0, train_i.actual_target};
+        end else if (tr_ftb_poison) begin
+          // Clear valid bit [31] in 1 cycle via Byte-3 mask (zero RMW!)
+          p0_hi_csb0  = 1'b0;
+          p0_hi_web0  = 1'b0;
+          p0_hi_wmask = 4'b1000;
+          p0_hi_addr  = tr_ftb_idx;
+          p0_hi_din   = 32'd0;
+        end
+
+        ftb_p0_we   = (!p0_hi_csb0 && !p0_hi_web0) || (!p0_lo_csb0 && !p0_lo_web0);
+        ftb_p1_coll = ftb_p0_we && (p0_hi_addr == ftb_rd_idx_i);
+        ftb_csb1    = !(ftb_rd_en_i && !ftb_clr_active_q && !mbist_en_i && !ftb_p1_coll);
+      end
+
+      // Preserve clean hierarchy names u_ftb_hi_sram / u_ftb_lo_sram for MBIST & Plan C PnR!
+      core_sram_1rw1r_wrap #(
+        .ADDR_W (9)
+      ) u_ftb_hi_sram (
+        .clk_i           (clk_i),
+        .csb0_i          (p0_hi_csb0),
+        .web0_i          (p0_hi_web0),
+        .wmask0_i        (p0_hi_wmask),
+        .addr0_i         (p0_hi_addr),
+        .din0_i          (p0_hi_din),
+        .dout0_o         (ftb_hi_dout0),
+        .csb1_i          (ftb_csb1),
+        .addr1_i         (ftb_rd_idx_i),
+        .dout1_o         (ftb_hi_dout1),
+        .mbist_en_i      (mbist_en_i),
+        .mbist_csb0_i    (mbist_csb0_i),
+        .mbist_web0_i    (mbist_web0_i),
+        .mbist_wmask0_i  (mbist_wmask0_i),
+        .mbist_addr0_i   (mbist_addr0_i),
+        .mbist_din0_i    (mbist_din0_i),
+        .mbist_csb1_i    (mbist_csb1_i),
+        .mbist_addr1_i   (mbist_addr1_i),
+        .mbist_dout0_q_o (ftb_hi_mbist_d0_q),
+        .mbist_dout1_q_o (ftb_hi_mbist_d1_q)
+      );
+
+      core_sram_1rw1r_wrap #(
+        .ADDR_W (9)
+      ) u_ftb_lo_sram (
+        .clk_i           (clk_i),
+        .csb0_i          (p0_lo_csb0),
+        .web0_i          (p0_lo_web0),
+        .wmask0_i        (p0_lo_wmask),
+        .addr0_i         (p0_lo_addr),
+        .din0_i          (p0_lo_din),
+        .dout0_o         (ftb_lo_dout0),
+        .csb1_i          (ftb_csb1),
+        .addr1_i         (ftb_rd_idx_i),
+        .dout1_o         (ftb_lo_dout1),
+        .mbist_en_i      (mbist_en_i),
+        .mbist_csb0_i    (mbist_csb0_i),
+        .mbist_web0_i    (mbist_web0_i),
+        .mbist_wmask0_i  (mbist_wmask0_i),
+        .mbist_addr0_i   (mbist_addr0_i),
+        .mbist_din0_i    (mbist_din0_i),
+        .mbist_csb1_i    (mbist_csb1_i),
+        .mbist_addr1_i   (mbist_addr1_i),
+        .mbist_dout0_q_o (ftb_lo_mbist_d0_q),
+        .mbist_dout1_q_o (ftb_lo_mbist_d1_q)
+      );
+
+      assign mbist_rdata_o[0] = mbist_rd_p1_i ? ftb_hi_mbist_d1_q : ftb_hi_mbist_d0_q;
+      assign mbist_rdata_o[1] = mbist_rd_p1_i ? ftb_lo_mbist_d1_q : ftb_lo_mbist_d0_q;
+
+      // Direct posedge capture flops (ZERO combinational logic before D, no async reset!)
+      always_ff @(posedge clk_i) begin
+        s2_ftb_hi_q <= ftb_hi_dout1;
+        s2_ftb_lo_q <= ftb_lo_dout1;
+      end
+
+      // Reset-clear FSM & 2-stage Port-1 valid tracking
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          ftb_clr_active_q <= 1'b1;
+          ftb_clr_addr_q   <= 9'd0;
+          p1_ftb_valid_q   <= 1'b0;
+          s2_ftb_valid_q   <= 1'b0;
         end else begin
-          s1_ftb_off_comb   = 2'd0;
-          s1_ftb_rvc_comb   = 1'b0;
-          s1_ftb_type_comb  = CFI_NONE;
-          s1_ftb_tgt_comb   = 31'd0;
-        end
-      end
-
-      always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni) begin
-          s2_hit_q <= 1'b0;
-        end else if (s1_fire_i) begin
-          s2_hit_q <= s1_ftb_hit_comb;
-        end
-      end
-
-      // s2 FTB payload flops omit async reset (gated by s2_hit_q -> dfxtp!)
-      always_ff @(posedge clk_i) begin
-        if (s1_fire_i) begin
-          s2_off_q  <= s1_ftb_off_comb;
-          s2_rvc_q  <= s1_ftb_rvc_comb;
-          s2_type_q <= s1_ftb_type_comb;
-          s2_tgt_q  <= s1_ftb_tgt_comb;
-        end
-      end
-
-      assign s2_hit_o        = s2_hit_q;
-      assign s2_cfi_offset_o = s2_off_q;
-      assign s2_cfi_is_rvc_o = s2_rvc_q;
-      assign s2_cfi_type_o   = s2_type_q;
-      assign s2_target_o     = s2_tgt_q;
-      assign s2_taken_o      = 1'b0;
-
-      logic unused_s2_pc_ok;
-      assign unused_s2_pc_ok = &{1'b0, s2_pc_i};
-
-      // Commit training for FTB
-      logic [4:0]  tr_set;
-      logic [25:0] tr_tag;
-      logic        tr_hit0;
-      logic        tr_hit1;
-      logic        tr_alloc_w;
-
-      assign tr_set     = train_i.start_pc[4:0] ^ {train_i.start_pc[7:5], train_i.start_pc[9:8]};
-      assign tr_tag     = train_i.start_pc[30:5];
-      assign tr_hit0    = ftb_valid0_q[tr_set] && (ftb_tag0_q[tr_set] == tr_tag);
-      assign tr_hit1    = ftb_valid1_q[tr_set] && (ftb_tag1_q[tr_set] == tr_tag);
-      assign tr_alloc_w = !ftb_valid0_q[tr_set] ? 1'b0 :
-                          (!ftb_valid1_q[tr_set] ? 1'b1 : ftb_lru_q[tr_set]);
-
-      always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni) begin
-          ftb_valid0_q <= '0;
-          ftb_valid1_q <= '0;
-        end else if (tr_poison) begin
-          if (tr_hit0) ftb_valid0_q[tr_set] <= 1'b0;
-          if (tr_hit1) ftb_valid1_q[tr_set] <= 1'b0;
-        end else if (tr_en && !tr_hit0 && !tr_hit1 && train_i.actual_taken) begin
-          if (!tr_alloc_w) ftb_valid0_q[tr_set] <= 1'b1;
-          else             ftb_valid1_q[tr_set] <= 1'b1;
-        end
-      end
-
-      always_ff @(posedge clk_i) begin
-        if (!tr_poison && tr_en) begin
-          if (tr_hit0) begin
-            ftb_lru_q[tr_set] <= 1'b1;
-            if (train_i.actual_taken) begin
-              ftb_off0_q[tr_set]  <= train_i.cfi_offset;
-              ftb_rvc0_q[tr_set]  <= train_i.cfi_is_rvc;
-              ftb_type0_q[tr_set] <= train_i.cfi_type;
-              ftb_tgt0_q[tr_set]  <= train_i.actual_target;
-            end
-          end else if (tr_hit1) begin
-            ftb_lru_q[tr_set] <= 1'b0;
-            if (train_i.actual_taken) begin
-              ftb_off1_q[tr_set]  <= train_i.cfi_offset;
-              ftb_rvc1_q[tr_set]  <= train_i.cfi_is_rvc;
-              ftb_type1_q[tr_set] <= train_i.cfi_type;
-              ftb_tgt1_q[tr_set]  <= train_i.actual_target;
-            end
-          end else if (train_i.actual_taken) begin
-            ftb_lru_q[tr_set] <= ~tr_alloc_w;
-            if (!tr_alloc_w) begin
-              ftb_tag0_q[tr_set]  <= tr_tag;
-              ftb_off0_q[tr_set]  <= train_i.cfi_offset;
-              ftb_rvc0_q[tr_set]  <= train_i.cfi_is_rvc;
-              ftb_type0_q[tr_set] <= train_i.cfi_type;
-              ftb_tgt0_q[tr_set]  <= train_i.actual_target;
+          if (mbist_en_i) begin
+            // Re-arm 512-cycle clear after MBIST (MBIST leaves non-zero test patterns!)
+            ftb_clr_active_q <= 1'b1;
+            ftb_clr_addr_q   <= 9'd0;
+            p1_ftb_valid_q   <= 1'b0;
+            s2_ftb_valid_q   <= 1'b0;
+          end else if (ftb_clr_active_q) begin
+            p1_ftb_valid_q <= 1'b0;
+            s2_ftb_valid_q <= 1'b0;
+            if (ftb_clr_addr_q == 9'h1FF) begin
+              ftb_clr_active_q <= 1'b0;
+              ftb_clr_addr_q   <= 9'd0;
             end else begin
-              ftb_tag1_q[tr_set]  <= tr_tag;
-              ftb_off1_q[tr_set]  <= train_i.cfi_offset;
-              ftb_rvc1_q[tr_set]  <= train_i.cfi_is_rvc;
-              ftb_type1_q[tr_set] <= train_i.cfi_type;
-              ftb_tgt1_q[tr_set]  <= train_i.actual_target;
+              ftb_clr_addr_q <= ftb_clr_addr_q + 9'd1;
             end
+          end else begin
+            p1_ftb_valid_q <= !ftb_csb1;
+            s2_ftb_valid_q <= p1_ftb_valid_q;
           end
         end
       end
+
+      // S2 fast 22-bit exact tag compare directly from 0.0ns capture flops!
+      assign s2_hit_o        = s2_ftb_valid_q && s2_ftb_hi_q[31] &&
+                               (s2_ftb_hi_q[30:9] == s2_pc_i[30:9]);
+      assign s2_cfi_offset_o = s2_ftb_hi_q[8:7];
+      assign s2_cfi_is_rvc_o = s2_ftb_hi_q[6];
+      assign s2_cfi_type_o   = s2_ftb_hi_q[5:3];
+      assign s2_target_o     = s2_ftb_lo_q[30:0];
+      assign s2_taken_o      = 1'b0;
+
+      logic unused_ftb_gen_ok;
+      assign unused_ftb_gen_ok = &{1'b0, ftb_hi_dout0, ftb_lo_dout0,
+                                   s2_ftb_hi_q[2:0], s2_ftb_lo_q[31], s2_pc_i[8:0]};
     end else begin : gen_no_ftb
       assign s2_hit_o        = 1'b0;
       assign s2_cfi_offset_o = 2'd0;
@@ -429,11 +501,14 @@ module core_bpu_ubtb #(
       assign s2_cfi_type_o   = CFI_NONE;
       assign s2_target_o     = 31'd0;
       assign s2_taken_o      = 1'b0;
+      assign mbist_rdata_o   = '0;
     end
   endgenerate
 
   logic unused_ok;
-  assign unused_ok = &{1'b0, s1_pc_i[30:14], s2_pc_i[30:18], s2_pc_i[17:0],
-                       train_i.start_pc[30:18], train_i.mispredicted, train_i.meta};
+  assign unused_ok = &{1'b0, s1_pc_i[30:14], s2_pc_i, ftb_rd_en_i, ftb_rd_idx_i,
+                       train_i.start_pc[30:18], train_i.mispredicted, train_i.meta,
+                       mbist_en_i, mbist_csb0_i, mbist_web0_i, mbist_wmask0_i,
+                       mbist_addr0_i, mbist_din0_i, mbist_csb1_i, mbist_addr1_i, mbist_rd_p1_i};
 
 endmodule

@@ -110,12 +110,13 @@ module core_ftq #(
   logic [CORE_RAS_W-1:0] ftq_ras_tos_q     [0:N-1];
   logic [30:0]           ftq_ras_top_q     [0:N-1];
 
-  // Compact orthogonal split metadata (preserves meta[13:12] loop_use/loop_pred to prevent loop death spiral!):
-  //   hist_meta [34:0] = meta[58:24]                 (1W: s1 only!)
-  //   s2_meta   [14:0] = {meta[60], meta[13:0]}      (meta[59]===meta[5])
-  //   s3_meta   [ 4:0] = {meta[61], meta[18:15]}     (meta[14], meta[23:19] dead)
+  // Compact orthogonal split metadata (v1.4: carries s2_ftb_hit + s2_sc_data_valid/idx in meta[63:0]!):
+  //   hist_meta [34:0] = meta[58:24]                                                 (1W: s1 only!)
+  //   s2_meta   [22:0] = {meta[63], meta[62], meta[60], meta[23:19], meta[14], meta[13:0]}
+  //                      (meta[59]===meta[5])
+  //   s3_meta   [ 4:0] = {meta[61], meta[18:15]}
   logic [34:0]           ftq_hist_meta_q   [0:N-1];
-  logic [14:0]           ftq_s2_meta_q     [0:N-1];
+  logic [22:0]           ftq_s2_meta_q     [0:N-1];
   logic [4:0]            ftq_s3_meta_q     [0:N-1];
 
   // Saved commit outcomes for queued train_rd_ptr drain on double ftq_end commits
@@ -124,11 +125,12 @@ module core_ftq #(
 
   function automatic logic [CORE_BPU_META_W-1:0] pack_meta(
     input logic [34:0] hist_m,
-    input logic [14:0] s2_m,
+    input logic [22:0] s2_m,
     input logic [4:0]  s3_m
   );
-    // Reconstruct bit 59 = s2_m[5] (prov_ctr[2] === prov_pred); preserve s2_m[13:12] loop meta!
-    pack_meta = {2'b00, s3_m[4], s2_m[14], s2_m[5], hist_m, 5'd0, s3_m[3:0], 1'b0, s2_m[13:0]};
+    // Reconstruct bit 59 = s2_m[5] (prov_ctr[2] === prov_pred); preserve FTB hit [62], DataSC [63,23:19,14]!
+    pack_meta = {s2_m[22], s2_m[21], s3_m[4], s2_m[20], s2_m[5], hist_m,
+                 s2_m[19:15], s3_m[3:0], s2_m[14], s2_m[13:0]};
   endfunction
 
   function automatic logic [PTR_W-1:0] wrap_idx(
@@ -440,7 +442,8 @@ module core_ftq #(
       ftq_ras_tos_q[bpu_idx]    <= s1_pred_i.ras_tos;
       ftq_ras_top_q[bpu_idx]    <= s1_pred_i.ras_top_val;
       ftq_hist_meta_q[bpu_idx]  <= s1_pred_i.meta[58:24];
-      ftq_s2_meta_q[bpu_idx]    <= {s1_pred_i.meta[60], s1_pred_i.meta[13:0]};
+      ftq_s2_meta_q[bpu_idx]    <= {s1_pred_i.meta[63], s1_pred_i.meta[62], s1_pred_i.meta[60],
+                                    s1_pred_i.meta[23:19], s1_pred_i.meta[14], s1_pred_i.meta[13:0]};
       ftq_s3_meta_q[bpu_idx]    <= {s1_pred_i.meta[61], s1_pred_i.meta[18:15]};
       ftq_cfi_offset_q[bpu_idx] <= s1_pred_i.cfi_offset;
       ftq_cfi_is_rvc_q[bpu_idx] <= s1_pred_i.cfi_is_rvc;
@@ -458,7 +461,8 @@ module core_ftq #(
 
     // Unified s2+s3 metadata & CFI writeback in s3 (when s2 override is pipelined into s3!)
     if (do_s3_upd) begin
-      ftq_s2_meta_q[s3_idx] <= {s3_pred_i.meta[60], s3_pred_i.meta[13:0]};
+      ftq_s2_meta_q[s3_idx] <= {s3_pred_i.meta[63], s3_pred_i.meta[62], s3_pred_i.meta[60],
+                                s3_pred_i.meta[23:19], s3_pred_i.meta[14], s3_pred_i.meta[13:0]};
       ftq_s3_meta_q[s3_idx] <= {s3_pred_i.meta[61], s3_pred_i.meta[18:15]};
       if (do_s3_ovr || s3_pred_i.cfi_valid) begin
         ftq_cfi_offset_q[s3_idx] <= s3_pred_i.cfi_offset;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Verification Wrapper for CoreKernel-O2 Lightweight DFT Subsystem:
-//   IEEE 1149.1 JTAG TAP + Parallel 8-SRAM Timing-Safe MBIST on core_cpu_asic_top.
+//   IEEE 1149.1 JTAG TAP + Parallel 10-SRAM Timing-Safe MBIST on core_cpu_asic_top.
 //
 // Drives core_cpu_asic_top strictly through its 5 JTAG pins + clk_i/rst_ni, while
 // exposing simulation-only SRAM fault injection controls (via core_sram_1rw1r_wrap
@@ -23,7 +23,7 @@ module tb_dft_mbist_jtag (
   input  logic        jtag_trst_ni,
 
   // Simulation-only SRAM fault injection controls:
-  //   Macro 0 (I$ Way 0, 2KB), Macro 3 (D$ Way 1, 2KB), Macro 6 (TAGE Table 2, 1KB)
+  //   Macro 0 (I$ Way 0, 2KB), Macro 3 (D$ Way 1, 2KB), Macro 6 (TAGE Table 2, 1KB), Macro 8 (FTB HI, 2KB)
   input  logic [1:0]  inj_ic0_mode_i,
   input  logic [8:0]  inj_ic0_addr_i,
   input  logic [31:0] inj_ic0_mask_i,
@@ -35,6 +35,10 @@ module tb_dft_mbist_jtag (
   input  logic [1:0]  inj_tage2_mode_i,
   input  logic [7:0]  inj_tage2_addr_i,
   input  logic [31:0] inj_tage2_mask_i,
+
+  input  logic [1:0]  inj_ftb0_mode_i,
+  input  logic [8:0]  inj_ftb0_addr_i,
+  input  logic [31:0] inj_ftb0_mask_i,
 
   // Read-only cycle/timing observability (all functional checks go through JTAG TDO!)
   output logic        dbg_mbist_en_o,
@@ -80,7 +84,7 @@ module tb_dft_mbist_jtag (
     .mmio_rsp_i       ('0)
   );
 
-  // Drive simulation-only fault hooks into representative 2KB (I$/D$) & 1KB (TAGE) macros
+  // Drive simulation-only fault hooks into representative 2KB (I$/D$/FTB) & 1KB (TAGE) macros
   always @(posedge clk_i) begin
     u_dut.u_cpu.u_icache.u_way0_sram.set_sim_fault(
       inj_ic0_mode_i, inj_ic0_addr_i, inj_ic0_mask_i
@@ -90,6 +94,9 @@ module tb_dft_mbist_jtag (
     );
     u_dut.u_cpu.u_bpu.u_tage_scl.gen_full_tage_scl.gen_tage_sram[2].u_tage_sram.set_sim_fault(
       inj_tage2_mode_i, inj_tage2_addr_i, inj_tage2_mask_i
+    );
+    u_dut.u_cpu.u_bpu.u_ubtb.gen_ftb.u_ftb_hi_sram.set_sim_fault(
+      inj_ftb0_mode_i, inj_ftb0_addr_i, inj_ftb0_mask_i
     );
   end
 

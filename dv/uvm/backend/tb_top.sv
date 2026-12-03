@@ -137,8 +137,12 @@ module tb_top;
     .irq_meip_i         (vif.irq_meip_i),
     .irq_seip_i         (vif.irq_seip_i),
 
-    .csr_live_o         (csr_live),
-    .rvfi_o             (rvfi)
+    .csr_live_o           (csr_live),
+    .rvfi_o               (rvfi),
+    .bpu_wb_dig_valid_o   (),
+    .bpu_wb_dig_is_load_o (),
+    .bpu_wb_dig_is_a0_o   (),
+    .bpu_wb_dig_data_o    ()
   );
 
   // Unpack DUT outputs onto virtual interface

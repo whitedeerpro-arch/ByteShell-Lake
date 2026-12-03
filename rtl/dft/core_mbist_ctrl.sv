@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
-// CoreKernel-O2 Parallel 8-Macro OpenRAM MBIST Controller (core_mbist_ctrl)
+// CoreKernel-O2 Parallel 10-Macro OpenRAM MBIST Controller (core_mbist_ctrl)
 //
-// Tests all 8 SKY130A OpenRAM macros in parallel under clk_i / rst_ni:
-//   - Macros 0..1: I$ Way 0..1      (2 x 2KB: 512 x 32b, ADDR_W=9)
-//   - Macros 2..3: D$ Way 0..1      (2 x 2KB: 512 x 32b, ADDR_W=9)
-//   - Macros 4..7: TAGE T1..T4      (4 x 1KB: 256 x 32b, ADDR_W=8; skipped when BPU_PROFILE==0)
+// Tests all 10 SKY130A OpenRAM macros in parallel under clk_i / rst_ni:
+//   - Macros 0..1: I$ Way 0..1       (2 x 2KB: 512 x 32b, ADDR_W=9)
+//   - Macros 2..3: D$ Way 0..1       (2 x 2KB: 512 x 32b, ADDR_W=9)
+//   - Macros 4..7: TAGE T1..T4       (4 x 1KB: 256 x 32b, ADDR_W=8; skipped when BPU_PROFILE==0)
+//   - Macros 8..9: SRAM-FTB HI/LO    (2 x 2KB: 512 x 32b, ADDR_W=9; skipped when BPU_PROFILE==0)
 //
 // Test Suites (respecting OpenRAM negedge launch + 1-cycle registered collar capture
 // and strict Port-0-Write / Port-1-Read same-address mutual exclusion):
@@ -39,7 +40,7 @@ module core_mbist_ctrl #(
   output logic             mbist_busy_o,
   output logic             mbist_done_o,
   output logic             mbist_pass_o,
-  output logic [7:0]       mbist_fail_mask_o,
+  output logic [9:0]       mbist_fail_mask_o,
   output logic [8:0]       mbist_fail_addr_o,
   output logic [3:0]       mbist_fail_phase_o,
 
@@ -56,8 +57,8 @@ module core_mbist_ctrl #(
   output logic [8:0]       mbist_addr1_o,
   output logic             mbist_rd_p1_o,
 
-  // Post-capture-flop readback data from the 8 OpenRAM collars
-  input  logic [7:0][31:0] mbist_rdata_i
+  // Post-capture-flop readback data from the 10 OpenRAM collars
+  input  logic [9:0][31:0] mbist_rdata_i
 );
 
   // --------------------------------------------------------------------------
@@ -144,7 +145,7 @@ module core_mbist_ctrl #(
   logic         done_q;
   logic         pass_q;
   logic         any_fail_q;
-  logic [7:0]   fail_mask_q;
+  logic [9:0]   fail_mask_q;
   logic [8:0]   fail_addr_q;
   logic [3:0]   fail_phase_q;
 
@@ -470,11 +471,11 @@ module core_mbist_ctrl #(
   end
 
   // --------------------------------------------------------------------------
-  // Stage-2 Post-Capture-Flop Parallel 8-Macro Comparator
+  // Stage-2 Post-Capture-Flop Parallel 10-Macro Comparator
   // --------------------------------------------------------------------------
   logic [31:0] p2_exp_data;
-  logic [7:0]  macro_active;
-  logic [7:0]  mismatch_vec;
+  logic [9:0]  macro_active;
+  logic [9:0]  mismatch_vec;
 
   always_comb begin
     case (p2_chk_pid_q)
@@ -490,8 +491,9 @@ module core_mbist_ctrl #(
 
     macro_active[3:0] = 4'b1111;
     macro_active[7:4] = (BPU_PROFILE != 0) ? {4{~p2_chk_addr_q[8]}} : 4'b0000;
+    macro_active[9:8] = (BPU_PROFILE != 0) ? 2'b11 : 2'b00;
 
-    for (int m = 0; m < 8; m = m + 1) begin
+    for (int m = 0; m < 10; m = m + 1) begin
 `ifndef SYNTHESIS
       // 4-state safe compare: any X/Z bit on SRAM readback MUST flag MBIST failure!
       mismatch_vec[m] = p2_chk_v_q && macro_active[m] && (mbist_rdata_i[m] !== p2_exp_data);
@@ -542,7 +544,7 @@ module core_mbist_ctrl #(
       done_q          <= 1'b0;
       pass_q          <= 1'b0;
       any_fail_q      <= 1'b0;
-      fail_mask_q     <= 8'd0;
+      fail_mask_q     <= 10'd0;
       fail_addr_q     <= 9'd0;
       fail_phase_q    <= 4'd0;
     end else begin
@@ -587,7 +589,7 @@ module core_mbist_ctrl #(
           done_q       <= 1'b0;
           pass_q       <= 1'b0;
           any_fail_q   <= 1'b0;
-          fail_mask_q  <= 8'd0;
+          fail_mask_q  <= 10'd0;
           fail_addr_q  <= 9'd0;
           fail_phase_q <= 4'd0;
         end else begin
@@ -596,7 +598,7 @@ module core_mbist_ctrl #(
             done_q       <= 1'b0;
             pass_q       <= 1'b0;
             any_fail_q   <= 1'b0;
-            fail_mask_q  <= 8'd0;
+            fail_mask_q  <= 10'd0;
             fail_addr_q  <= 9'd0;
             fail_phase_q <= 4'd0;
           end
